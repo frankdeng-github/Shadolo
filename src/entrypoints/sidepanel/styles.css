@@ -1,0 +1,181 @@
+@import "tailwindcss";
+
+:root {
+  /* Light Mode — Warm Studio Paper */
+  --bg-canvas: #F6F5F1;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #ECEAE3;
+  --text-primary: #191918;
+  --text-secondary: #63625D;
+  --text-muted: #8C8A83;
+  --border-subtle: rgba(25, 25, 24, 0.09);
+  --border-strong: rgba(25, 25, 24, 0.16);
+
+  --accent-source: #2B5CE6;
+  --accent-source-soft: rgba(43, 92, 230, 0.10);
+  --accent-record: #DC3B2E;
+  --accent-record-soft: rgba(220, 59, 46, 0.12);
+
+  --semantic-correct: #1E7E4C;
+  --semantic-correct-soft: rgba(30, 126, 76, 0.11);
+  --semantic-close: #B86B11;
+  --semantic-close-soft: rgba(184, 107, 17, 0.12);
+  --semantic-missed: #C4312B;
+  --semantic-missed-soft: rgba(196, 49, 43, 0.11);
+
+  /* Emil Motion Tokens */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+:root[data-theme="dark"] {
+  --bg-canvas: #141413;
+  --bg-surface: #1E1E1C;
+  --bg-subtle: #282825;
+  --text-primary: #F3F2EE;
+  --text-secondary: #9E9C95;
+  --text-muted: #6E6C66;
+  --border-subtle: rgba(243, 242, 238, 0.10);
+  --border-strong: rgba(243, 242, 238, 0.18);
+
+  --accent-source: #5C88FF;
+  --accent-source-soft: rgba(92, 136, 255, 0.14);
+  --accent-record: #F25749;
+  --accent-record-soft: rgba(242, 87, 73, 0.16);
+
+  --semantic-correct: #38B271;
+  --semantic-correct-soft: rgba(56, 178, 113, 0.14);
+  --semantic-close: #E39A3B;
+  --semantic-close-soft: rgba(227, 154, 59, 0.14);
+  --semantic-missed: #F05D57;
+  --semantic-missed-soft: rgba(240, 93, 87, 0.14);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans', sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile button physics (Emil rule: scale(0.97) on :active, composited transform only) */
+.tactile-btn {
+  transition: transform 140ms var(--ease-out), background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+.tactile-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Hover states strictly gated for fine pointer devices */
+@media (hover: hover) and (pointer: fine) {
+  .hover-surface:hover:not(:disabled) {
+    background-color: var(--bg-subtle);
+  }
+  .hover-border:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+}
+
+/* Origin-aware Radix Popover / Select / Tooltip animations (never scale(0)) */
+.radix-pop-content {
+  transform-origin: var(--radix-popper-transform-origin, center top);
+  transition: transform 160ms var(--ease-out), opacity 160ms var(--ease-out);
+}
+.radix-pop-content[data-state="open"] {
+  animation: shadoloPopIn 160ms var(--ease-out);
+}
+.radix-pop-content[data-state="closed"] {
+  animation: shadoloPopOut 120ms var(--ease-out);
+}
+
+@keyframes shadoloPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes shadoloPopOut {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+/* GPU-composited countdown bar (scaleX only, never width) */
+.countdown-bar-fill {
+  transform-origin: left center;
+  will-change: transform;
+}
+
+/* Keycap badges */
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.keycap-inverse {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: inherit;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* Focus rings */
+:focus-visible {
+  outline: 2px solid var(--accent-source);
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars inside Side Panel */
+.studio-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* Reduced motion compliance */
+@media (prefers-reduced-motion: reduce) {
+  .tactile-btn,
+  .radix-pop-content {
+    transition: opacity 120ms ease;
+    animation: none !important;
+  }
+  .tactile-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
