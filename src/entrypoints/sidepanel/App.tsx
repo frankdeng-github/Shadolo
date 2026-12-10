@@ -4,6 +4,9 @@ import { BookOpen, Mic, Settings } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
 import {
   DEFAULT_SETTINGS,
+  getVideoPlatformLabel,
+  isVideoSegmentAudio,
+  isVideoSourceKind,
   type AsrPrivacyMode,
   type CaptionTrackInfo,
   type IncomingContentPayload,
@@ -28,10 +31,15 @@ import {
 import {
   detectLanguageFromText,
   mergeSegmentsIntoSentences,
-  resolveYoutubePlaybackWindow,
+  resolveVideoPlaybackWindow,
   splitTextIntoSentences,
 } from '../../core/segmentation';
 import { scoreShadowAttempt } from '../../core/scoring';
+import {
+  computeNextComboState,
+  evaluateReward,
+  summarizeSessionScores,
+} from '../../core/rewards';
 import {
   createInitialSessionState,
   sessionReducer,
@@ -58,6 +66,7 @@ import {
 import { loadSettings, onSettingsChanged, saveSettings } from '../../storage/settings';
 import { synthesizeSentenceAudio } from '../../tts/providers';
 import { AudioClipPlayer, speakWithBrowserSynthesis } from '../../audio/waveform';
+import { RewardSoundEngine } from '../../audio/reward-sfx';
 import { VoiceRecorder, type RecordingResult } from '../../audio/recorder';
 import {
   isApiAsrConfigured,
@@ -143,6 +152,7 @@ export const App: React.FC = () => {
   const sourcePlayerRef = useRef(new AudioClipPlayer());
   const userPlayerRef = useRef(new AudioClipPlayer());
   const wordPreviewPlayerRef = useRef(new AudioClipPlayer());
+  const rewardSfxRef = useRef(new RewardSoundEngine());
   const speechCancelRef = useRef<(() => void) | null>(null);
   const recorderRef = useRef(new VoiceRecorder());
   const asrRef = useRef(new ShadowAsrEngine());
@@ -150,6 +160,8 @@ export const App: React.FC = () => {
   const lastPayloadRef = useRef<IncomingContentPayload | null>(null);
   const ytProgressRafRef = useRef<number | null>(null);
   const syncDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pttCompareDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const graduatedChimeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const comparingAbortedRef = useRef(false);
 
   const currentUnit: ShadowUnit | undefined = state.units[state.currentIndex];
@@ -223,6 +235,7 @@ export const App: React.FC = () => {
     setComparingTrack('idle');
     sourcePlayerRef.current.stop();
     userPlayerRef.current.stop();
+    rewardSfxRef.current.stop();
     speechCancelRef.current?.();
     speechCancelRef.current = null;
     if (ytProgressRafRef.current !== null) {
@@ -233,10 +246,18 @@ export const App: React.FC = () => {
       clearTimeout(syncDelayTimerRef.current);
       syncDelayTimerRef.current = null;
     }
+    if (pttCompareDelayTimerRef.current !== null) {
+      clearTimeout(pttCompareDelayTimerRef.current);
+      pttCompareDelayTimerRef.current = null;
+    }
+    if (graduatedChimeTimerRef.current !== null) {
+      clearTimeout(graduatedChimeTimerRef.current);
+      graduatedChimeTimerRef.current = null;
+    }
     const unit = stateRef.current.units[stateRef.current.currentIndex];
-    if (unit?.audio.kind === 'youtube-segment' && unit.audio.tabId > 0) {
+    if (unit && isVideoSegmentAudio(unit.audio) && unit.audio.tabId > 0) {
       void chrome.runtime
-        .sendMessage({ type: 'SHADOLO_YT_PAUSE', tabId: unit.audio.tabId } satisfies RuntimeMessage)
+        .sendMessage({ type: 'SHADOLO_VIDEO_PAUSE', tabId: unit.audio.tabId } satisfies RuntimeMessage)
         .catch(() => {});
     }
   }, []);
@@ -248,7 +269,7 @@ export const App: React.FC = () => {
 
   // --- Recording & Scoring Pipeline ---
   const finalizeRecording = useCallback(
-    async (expectedToken: number) => {
+    async (expectedToken: number): Promise<{ playedRewardChime: boolean }> => {
       const unit = stateRef.current.units[stateRef.current.currentIndex];
       const cfg = settingsRef.current;
       const useApiAsr = cfg.enableAsrScoring && isApiAsrConfigured(cfg);
@@ -260,7 +281,9 @@ export const App: React.FC = () => {
 
       setMicLevel(0);
 
-      if (expectedToken !== stateRef.current.attemptToken) return;
+      if (expectedToken !== stateRef.current.attemptToken) {
+        return { playedRewardChime: false };
+      }
       if (rec) {
         setLatestRecording(rec);
         const peakMax = rec.peaks.reduce((m, v) => (v > m ? v : m), 0);
@@ -299,14 +322,32 @@ export const App: React.FC = () => {
         }
       }
 
-      if (expectedToken !== stateRef.current.attemptToken) return;
+      if (expectedToken !== stateRef.current.attemptToken) {
+        return { playedRewardChime: false };
+      }
 
       const score =
         unit && cfg.enableAsrScoring && (useApiAsr || asrRef.current.isSupported())
           ? scoreShadowAttempt(unit.text, spokenText, unit.lang)
           : null;
 
+      const nextCombo = computeNextComboState(
+        {
+          comboStreak: stateRef.current.comboStreak,
+          bestComboStreak: stateRef.current.bestComboStreak,
+          lastComboUnitIndex: stateRef.current.lastComboUnitIndex,
+        },
+        score?.score ?? null,
+        stateRef.current.currentIndex,
+      );
+
       dispatch({ type: 'FINISH_RECORDING', token: expectedToken, score });
+
+      let playedRewardChime = false;
+      if (score && cfg.rewardFeedbackMode === 'full') {
+        const evaluation = evaluateReward(score.score, nextCombo.comboStreak);
+        playedRewardChime = rewardSfxRef.current.playTier(evaluation, cfg.rewardSoundVolume);
+      }
 
       // Update Mistake Notebook (noise-filtered auto-capture + 2x consecutive correct graduation)
       if (score && unit) {
@@ -340,6 +381,18 @@ export const App: React.FC = () => {
                 ? `Mastered & cleared from Mistakes: ${label}`
                 : `✓ 已攻克毕业：${label}`,
             );
+            if (cfg.rewardFeedbackMode === 'full') {
+              const delay = playedRewardChime ? 280 : 0;
+              graduatedChimeTimerRef.current = setTimeout(() => {
+                graduatedChimeTimerRef.current = null;
+                if (
+                  stateRef.current.phase === 'comparing' &&
+                  stateRef.current.attemptToken === expectedToken
+                ) {
+                  rewardSfxRef.current.playGraduated(settingsRef.current.rewardSoundVolume);
+                }
+              }, delay);
+            }
           }
         } catch {
           // Never block practice flow if IndexedDB update fails
@@ -347,6 +400,8 @@ export const App: React.FC = () => {
       } else {
         setLastAutoCapturedWords([]);
       }
+
+      return { playedRewardChime };
     },
     [refreshVaultAndStats],
   );
@@ -447,8 +502,8 @@ export const App: React.FC = () => {
       let resolvedAudio = unit.audio;
       let ttsBlob: Blob | undefined;
 
-      // If non-YouTube unit needs TTS synthesis (first play OR user switched model/voice/provider)
-      if (unit.audio.kind !== 'youtube-segment') {
+      // If non-video unit needs TTS synthesis (first play OR user switched model/voice/provider)
+      if (!isVideoSegmentAudio(unit.audio)) {
         const expectedVoice =
           cfg.ttsProvider === 'google-cloud'
             ? cfg.googleCloud.voice
@@ -507,9 +562,9 @@ export const App: React.FC = () => {
         }, 380);
       }
 
-      // Case A: Native YouTube segment via rVFC/rAF (with adaptive lead-in + tail padding)
-      if (resolvedAudio.kind === 'youtube-segment') {
-        const padded = resolveYoutubePlaybackWindow(resolvedAudio, cfg.segmentTailBufferMs);
+      // Case A: Native video segment (YouTube / Netflix) via rVFC/rAF with adaptive lead-in + tail padding
+      if (isVideoSegmentAudio(resolvedAudio)) {
+        const padded = resolveVideoPlaybackWindow(resolvedAudio, cfg.segmentTailBufferMs);
         const durMs = Math.max(400, padded.endMs - padded.startMs);
         const started = performance.now();
         const tick = () => {
@@ -521,7 +576,7 @@ export const App: React.FC = () => {
         ytProgressRafRef.current = requestAnimationFrame(tick);
 
         await chrome.runtime.sendMessage({
-          type: 'SHADOLO_YT_PLAY_SEGMENT',
+          type: 'SHADOLO_VIDEO_PLAY_SEGMENT',
           tabId: resolvedAudio.tabId,
           startMs: padded.startMs,
           endMs: padded.endMs,
@@ -611,14 +666,14 @@ export const App: React.FC = () => {
     setComparingTrack('original');
     setSourceProgress(0);
 
-    if (unit.audio.kind === 'youtube-segment') {
-      const padded = resolveYoutubePlaybackWindow(
+    if (isVideoSegmentAudio(unit.audio)) {
+      const padded = resolveVideoPlaybackWindow(
         unit.audio,
         settingsRef.current.segmentTailBufferMs,
       );
       const durMs = Math.max(400, padded.endMs - padded.startMs);
       await chrome.runtime.sendMessage({
-        type: 'SHADOLO_YT_PLAY_SEGMENT',
+        type: 'SHADOLO_VIDEO_PLAY_SEGMENT',
         tabId: unit.audio.tabId,
         startMs: padded.startMs,
         endMs: padded.endMs,
@@ -676,7 +731,30 @@ export const App: React.FC = () => {
     await playUserOnly();
   }, [playOriginalOnly, playUserOnly]);
 
-  // --- Load Incoming Payload (YouTube / Selection / Article) ---
+  const schedulePttAutoCompare = useCallback(
+    (expectedToken: number, playedRewardChime: boolean) => {
+      if (!settingsRef.current.pttAutoCompare) return;
+      if (!playedRewardChime) {
+        void playCompareAB();
+        return;
+      }
+      if (pttCompareDelayTimerRef.current !== null) {
+        clearTimeout(pttCompareDelayTimerRef.current);
+      }
+      pttCompareDelayTimerRef.current = setTimeout(() => {
+        pttCompareDelayTimerRef.current = null;
+        if (
+          stateRef.current.phase === 'comparing' &&
+          stateRef.current.attemptToken === expectedToken
+        ) {
+          void playCompareAB();
+        }
+      }, 240);
+    },
+    [playCompareAB],
+  );
+
+  // --- Load Incoming Payload (YouTube / Netflix / Selection / Article) ---
   const loadIncomingPayload = useCallback(
     async (
       payload: IncomingContentPayload,
@@ -701,22 +779,32 @@ export const App: React.FC = () => {
       const sessionId = `${payload.sourceKind}:${payload.sourceUrl}`;
       let units: ShadowUnit[] = [];
 
-      if (payload.sourceKind === 'youtube' && payload.segments && payload.segments.length > 0) {
+      if (isVideoSourceKind(payload.sourceKind) && payload.segments && payload.segments.length > 0) {
+        const videoPlatform = payload.sourceKind;
         const lang = mapCaptionLangToBcp47(payload.activeTrackLang || settingsRef.current.defaultLang);
-        setTracks(payload.tracks ?? []);
-        setActiveTrackCode(payload.activeTrackLang || payload.tracks?.[0]?.languageCode || '');
+        const trackList = payload.tracks ?? [];
+        setTracks(trackList);
+        const firstTrack = trackList[0];
+        setActiveTrackCode(
+          payload.activeTrackId ||
+            payload.activeTrackLang ||
+            firstTrack?.trackId ||
+            firstTrack?.languageCode ||
+            '',
+        );
         const sentences = mergeSegmentsIntoSentences(payload.segments, lang, chunkPreset);
+        const audioKind = videoPlatform === 'netflix' ? 'netflix-segment' : 'youtube-segment';
         units = sentences.map((s, idx) => ({
           id: `${sessionId}#${idx}`,
           sessionId,
           index: idx,
           text: s.text,
           lang,
-          sourceKind: 'youtube',
+          sourceKind: videoPlatform,
           sourceUrl: payload.sourceUrl,
           sourceTitle: payload.sourceTitle,
           audio: {
-            kind: 'youtube-segment',
+            kind: audioKind,
             videoId: payload.videoId || '',
             tabId: payload.tabId,
             startMs: s.startMs,
@@ -756,21 +844,21 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Check IndexedDB for saved resume index (or explicit resume timestamp / YouTube current time)
+      // Check IndexedDB for saved resume index (or explicit resume timestamp / video current time)
       let startIndex = 0;
       const resumeMs = options?.resumeAtMs ?? payload.startTimeMs;
-      if (options?.resumeAtMs !== undefined && payload.sourceKind === 'youtube') {
+      if (options?.resumeAtMs !== undefined && isVideoSourceKind(payload.sourceKind)) {
         const found = units.findIndex(
-          (u) => u.audio.kind === 'youtube-segment' && u.audio.endMs > options.resumeAtMs!,
+          (u) => isVideoSegmentAudio(u.audio) && u.audio.endMs > options.resumeAtMs!,
         );
         if (found >= 0) startIndex = found;
       } else {
         const savedProgress = await getSessionProgressByUrl(payload.sourceUrl);
         if (savedProgress && savedProgress.currentIndex < units.length && payload.sourceKind !== 'selection') {
           startIndex = savedProgress.currentIndex;
-        } else if (payload.sourceKind === 'youtube' && resumeMs && resumeMs > 1000) {
+        } else if (isVideoSourceKind(payload.sourceKind) && resumeMs && resumeMs > 1000) {
           const found = units.findIndex(
-            (u) => u.audio.kind === 'youtube-segment' && u.audio.endMs > resumeMs,
+            (u) => isVideoSegmentAudio(u.audio) && u.audio.endMs > resumeMs,
           );
           if (found >= 0) startIndex = found;
         }
@@ -784,8 +872,11 @@ export const App: React.FC = () => {
         blindDefault: settingsRef.current.blindMaskDefault,
       });
 
+      const sourceLabel = isVideoSourceKind(payload.sourceKind)
+        ? getVideoPlatformLabel(payload.sourceKind)
+        : payload.sourceKind;
       toast.success(
-        `Loaded ${units.length} sentence${units.length > 1 ? 's' : ''} (${payload.sourceKind === 'youtube' ? 'YouTube' : payload.sourceKind})`,
+        `Loaded ${units.length} sentence${units.length > 1 ? 's' : ''} (${sourceLabel})`,
       );
       if (options?.autoPlay !== false) {
         void playUnitAtIndex(startIndex, units);
@@ -839,12 +930,13 @@ export const App: React.FC = () => {
     return () => {
       unsubscribeSettings();
       stopAllAudio();
+      rewardSfxRef.current.dispose();
       recorderRef.current.releaseMic();
       asrRef.current.abort();
     };
   }, [loadIncomingPayload, refreshVaultAndStats, stopAllAudio]);
 
-  // --- Runtime Message Subscriptions (Background & YouTube Content Script) ---
+  // --- Runtime Message Subscriptions (Background & Video Content Script) ---
   useEffect(() => {
     if (typeof chrome === 'undefined' || !chrome.runtime?.onMessage) return;
 
@@ -852,14 +944,14 @@ export const App: React.FC = () => {
       if (message.type === 'SHADOLO_LOAD_PAYLOAD') {
         void chrome.storage?.session?.remove(PENDING_PAYLOAD_KEY);
         void loadIncomingPayload(message.payload);
-      } else if (message.type === 'SHADOLO_YT_SEGMENT_ENDED') {
+      } else if (message.type === 'SHADOLO_VIDEO_SEGMENT_ENDED') {
         handleSourcePlaybackCompleted();
-      } else if (message.type === 'SHADOLO_YT_AD_STATE') {
+      } else if (message.type === 'SHADOLO_VIDEO_AD_STATE') {
         dispatch({ type: 'SET_AD_PAUSED', isAdPaused: message.isAdPlaying });
-      } else if (message.type === 'SHADOLO_YT_USER_SEEKED') {
+      } else if (message.type === 'SHADOLO_VIDEO_USER_SEEKED') {
         const list = stateRef.current.units;
         const found = list.findIndex(
-          (u) => u.audio.kind === 'youtube-segment' && u.audio.endMs > message.currentTimeMs,
+          (u) => isVideoSegmentAudio(u.audio) && u.audio.endMs > message.currentTimeMs,
         );
         if (found >= 0 && found !== stateRef.current.currentIndex) {
           stopAllAudio();
@@ -876,10 +968,8 @@ export const App: React.FC = () => {
         } else if (!message.pressed && stateRef.current.pttActive) {
           const tok = stateRef.current.attemptToken;
           dispatch({ type: 'PTT_RELEASE', token: tok });
-          void finalizeRecording(tok).then(() => {
-            if (settingsRef.current.pttAutoCompare) {
-              void playCompareAB();
-            }
+          void finalizeRecording(tok).then((res) => {
+            schedulePttAutoCompare(tok, res.playedRewardChime);
           });
         }
       }
@@ -892,7 +982,7 @@ export const App: React.FC = () => {
     finalizeRecording,
     handleSourcePlaybackCompleted,
     loadIncomingPayload,
-    playCompareAB,
+    schedulePttAutoCompare,
     stopAllAudio,
   ]);
 
@@ -920,7 +1010,23 @@ export const App: React.FC = () => {
       void playUnitAtIndex(nextIdx);
     } else {
       stopAllAudio();
-      toast.success('Session complete! Great shadowing work.');
+      const cfg = settingsRef.current;
+      const summary = summarizeSessionScores(s.scoresByIndex, s.bestComboStreak);
+      if (cfg.rewardFeedbackMode === 'full') {
+        rewardSfxRef.current.playSessionComplete(cfg.rewardSoundVolume);
+      }
+      const parts: string[] = [t(cfg.uiLocale, 'sessionCompleteTitle')];
+      if (summary.averageScore !== null) {
+        parts.push(
+          cfg.uiLocale === 'en'
+            ? `Avg ${summary.averageScore}%`
+            : `均分 ${summary.averageScore}%`,
+        );
+      }
+      if (summary.bestComboStreak >= 2) {
+        parts.push(`${t(cfg.uiLocale, 'rewardBestComboLabel')} ${summary.bestComboStreak}x`);
+      }
+      toast.success(parts.join(' · '));
     }
   }, [playUnitAtIndex, stopAllAudio]);
 
@@ -975,10 +1081,8 @@ export const App: React.FC = () => {
         localPttHeld = false;
         const tok = stateRef.current.attemptToken;
         dispatch({ type: 'PTT_RELEASE', token: tok });
-        void finalizeRecording(tok).then(() => {
-          if (settingsRef.current.pttAutoCompare) {
-            void playCompareAB();
-          }
+        void finalizeRecording(tok).then((res) => {
+          schedulePttAutoCompare(tok, res.playedRewardChime);
         });
       }
     };
@@ -996,6 +1100,7 @@ export const App: React.FC = () => {
     handleToggleRecord,
     playCompareAB,
     playUnitAtIndex,
+    schedulePttAutoCompare,
     settingsOpen,
     stopAllAudio,
     tab,
@@ -1017,15 +1122,22 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSelectYouTubeTrack = async (langCode: string) => {
+  const handleSelectVideoTrack = async (trackKey: string) => {
     if (activeTabIdRef.current <= 0) return;
+    const chosenTrack = tracks.find((tr) => (tr.trackId ?? tr.languageCode) === trackKey);
+    const cur = stateRef.current.units[stateRef.current.currentIndex];
+    const resumeAtMs = cur && isVideoSegmentAudio(cur.audio) ? cur.audio.startMs : undefined;
     try {
       const resp = (await chrome.tabs.sendMessage(activeTabIdRef.current, {
-        type: 'SHADOLO_EXTRACT_YOUTUBE',
-        preferredLang: langCode,
+        type: 'SHADOLO_EXTRACT_VIDEO',
+        preferredLang: chosenTrack?.languageCode ?? trackKey,
+        preferredTrackId: chosenTrack?.trackId,
       } satisfies RuntimeMessage)) as { ok?: boolean; payload?: Omit<IncomingContentPayload, 'tabId'>; error?: string };
       if (resp?.ok && resp.payload) {
-        void loadIncomingPayload({ ...resp.payload, tabId: activeTabIdRef.current });
+        void loadIncomingPayload(
+          { ...resp.payload, tabId: activeTabIdRef.current },
+          { resumeAtMs },
+        );
       } else {
         toast.error(resp?.error || 'Failed to switch caption track.');
       }
@@ -1095,7 +1207,7 @@ export const App: React.FC = () => {
       sourceUrl: card.sourceUrl,
       sourceTitle: card.sourceTitle,
       audio:
-        card.audio.kind === 'youtube-segment'
+        isVideoSegmentAudio(card.audio)
           ? { kind: 'speech-synthesis', lang: card.lang }
           : card.audio,
     }));
@@ -1271,7 +1383,7 @@ export const App: React.FC = () => {
               if (next.chunkingPreset !== prevPreset && lastPayloadRef.current) {
                 const cur = stateRef.current.units[stateRef.current.currentIndex];
                 const resumeAtMs =
-                  cur?.audio.kind === 'youtube-segment' ? cur.audio.startMs : undefined;
+                  cur && isVideoSegmentAudio(cur.audio) ? cur.audio.startMs : undefined;
                 void loadIncomingPayload(lastPayloadRef.current, {
                   keepSettingsOpen: true,
                   autoPlay: false,
@@ -1540,7 +1652,7 @@ export const App: React.FC = () => {
                     rawText: text,
                   });
                 }}
-                onSelectTrack={(langCode) => void handleSelectYouTubeTrack(langCode)}
+                onSelectTrack={(trackKey) => void handleSelectVideoTrack(trackKey)}
                 onSelectVoicePreset={(model, voice) => {
                   const provider = settingsRef.current.ttsProvider;
                   const next: UserSettings =
@@ -1603,10 +1715,10 @@ export const App: React.FC = () => {
                   const idx = SPEED_STEPS.indexOf(settings.playbackRate);
                   const nextRate = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length] ?? 1.0;
                   updateSettingsPersisted({ ...settings, playbackRate: nextRate });
-                  if (currentUnit?.audio.kind === 'youtube-segment' && currentUnit.audio.tabId > 0) {
+                  if (currentUnit && isVideoSegmentAudio(currentUnit.audio) && currentUnit.audio.tabId > 0) {
                     void chrome.runtime
                       .sendMessage({
-                        type: 'SHADOLO_YT_SET_RATE',
+                        type: 'SHADOLO_VIDEO_SET_RATE',
                         tabId: currentUnit.audio.tabId,
                         rate: nextRate,
                       } satisfies RuntimeMessage)
@@ -1622,6 +1734,19 @@ export const App: React.FC = () => {
                 onToggleAutoAdvance={(enabled) => {
                   dispatch({ type: 'SET_AUTO_ADVANCE', enabled });
                   updateSettingsPersisted({ ...settings, autoAdvance: enabled });
+                }}
+                onToggleRewardSound={() => {
+                  const nextMode: UserSettings['rewardFeedbackMode'] =
+                    settingsRef.current.rewardFeedbackMode === 'full' ? 'visual' : 'full';
+                  if (nextMode !== 'full') {
+                    rewardSfxRef.current.stop();
+                  }
+                  const next: UserSettings = {
+                    ...settingsRef.current,
+                    rewardFeedbackMode: nextMode,
+                  };
+                  settingsRef.current = next;
+                  updateSettingsPersisted(next);
                 }}
                 onOpenSettings={() => setSettingsOpen(true)}
                 onOpenGuide={openBuiltInGuide}

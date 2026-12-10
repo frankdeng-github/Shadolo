@@ -11,12 +11,15 @@ import {
   Volume2,
   Zap,
 } from 'lucide-react';
-import type {
-  MistakeStatus,
-  MistakeWordEntry,
-  SavedCard,
-  ShadowUnit,
-  UiLocale,
+import {
+  isVideoSegmentAudio,
+  isVideoSourceKind,
+  getVideoPlatformLabel,
+  type MistakeStatus,
+  type MistakeWordEntry,
+  type SavedCard,
+  type ShadowUnit,
+  type UiLocale,
 } from '../../../core/types';
 import { t } from '../../../core/i18n';
 import { normalizeMistakeWord, sortMistakeWordsForReview } from '../../../core/mistakes';
@@ -98,7 +101,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
               <div className="flex items-center justify-between text-[11px] font-mono-tabular">
                 <span style={{ color: isCurrent ? 'var(--accent-source)' : 'var(--text-secondary)' }}>
                   #{String(idx + 1).padStart(2, '0')}
-                  {unit.audio.kind === 'youtube-segment' &&
+                  {isVideoSegmentAudio(unit.audio) &&
                     ` · ${Math.floor(unit.audio.startMs / 60000)}:${String(
                       Math.floor((unit.audio.startMs % 60000) / 1000),
                     ).padStart(2, '0')}`}
@@ -654,13 +657,17 @@ export const VaultView: React.FC<VaultViewProps> = ({
                       className="h-2 w-2 rounded-full"
                       style={{
                         backgroundColor:
-                          card.sourceKind === 'youtube'
-                            ? 'var(--accent-source)'
-                            : 'var(--text-secondary)',
+                          card.sourceKind === 'netflix'
+                            ? '#E50914'
+                            : card.sourceKind === 'youtube'
+                              ? 'var(--accent-source)'
+                              : 'var(--text-secondary)',
                       }}
                     />
                     <span style={{ color: 'var(--text-secondary)' }}>
-                      {card.sourceKind === 'youtube' ? 'YouTube' : 'Article · TTS'}
+                      {isVideoSourceKind(card.sourceKind)
+                        ? getVideoPlatformLabel(card.sourceKind)
+                        : 'Article · TTS'}
                     </span>
                     <span
                       className="font-mono-tabular rounded-md border px-1.5 py-0.5 text-[10.5px]"

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as RadioGroup from '@radix-ui/react-radio-group';
 import * as Select from '@radix-ui/react-select';
 import * as Switch from '@radix-ui/react-switch';
@@ -19,6 +19,7 @@ import type {
   AsrProviderId,
   ChunkingPreset,
   MistakeCaptureMode,
+  RewardFeedbackMode,
   ThemePreference,
   TtsProviderId,
   UiLocale,
@@ -36,6 +37,7 @@ import {
 import type { StorageStats } from '../../../storage/db';
 import { testTtsProvider } from '../../../tts/providers';
 import { AudioClipPlayer } from '../../../audio/waveform';
+import { RewardSoundEngine } from '../../../audio/reward-sfx';
 import { toast } from 'sonner';
 
 interface SettingsViewProps {
@@ -90,6 +92,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [testing, setTesting] = useState(false);
   const [testLatencyMs, setTestLatencyMs] = useState<number | null>(null);
   const [previewPlayer] = useState(() => new AudioClipPlayer());
+  const [rewardPreviewEngine] = useState(() => new RewardSoundEngine());
+
+  useEffect(() => {
+    return () => {
+      previewPlayer.stop();
+      rewardPreviewEngine.dispose();
+    };
+  }, [previewPlayer, rewardPreviewEngine]);
 
   const ttsMb = storageStats.ttsBytes / (1024 * 1024);
   const recMb = storageStats.recordingBytes / (1024 * 1024);
@@ -1240,6 +1250,115 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </Select.Content>
                 </Select.Portal>
               </Select.Root>
+            </div>
+
+            {/* Practice Rewards & Acoustic Chimes */}
+            <div className="space-y-2.5 p-3.5">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium">{t(locale, 'rewardSectionLabel')}</div>
+                <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  {t(locale, 'rewardSectionDesc')}
+                </div>
+              </div>
+              <div
+                className="grid grid-cols-3 rounded-lg border p-0.5 text-[11.5px] font-medium"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+                role="group"
+                aria-label="Practice reward feedback mode"
+              >
+                {(
+                  [
+                    { id: 'full', label: t(locale, 'rewardModeFull') },
+                    { id: 'visual', label: t(locale, 'rewardModeVisual') },
+                    { id: 'off', label: t(locale, 'rewardModeOff') },
+                  ] as Array<{ id: RewardFeedbackMode; label: string }>
+                ).map((item) => {
+                  const active = settings.rewardFeedbackMode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        if (item.id !== 'full') rewardPreviewEngine.stop();
+                        onUpdateSettings({ ...settings, rewardFeedbackMode: item.id });
+                      }}
+                      className="rounded-md px-2 py-1.5 text-center"
+                      style={{
+                        backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {settings.rewardFeedbackMode === 'full' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div
+                    className="inline-flex rounded-lg border p-0.5 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                    role="group"
+                    aria-label={t(locale, 'rewardVolumeLabel')}
+                  >
+                    {(
+                      [
+                        { value: 0.4, label: t(locale, 'rewardVolumeSoft') },
+                        { value: 0.65, label: t(locale, 'rewardVolumeBalanced') },
+                        { value: 0.9, label: t(locale, 'rewardVolumeCrisp') },
+                      ] as const
+                    ).map((opt) => {
+                      const active = Math.abs(settings.rewardSoundVolume - opt.value) < 0.08;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            onUpdateSettings({ ...settings, rewardSoundVolume: opt.value });
+                            rewardPreviewEngine.playTier(
+                              {
+                                tier: 'awesome',
+                                score: 85,
+                                isFlawless: false,
+                                comboStreak: 1,
+                                semitoneShift: 0,
+                                isMilestone: false,
+                                particleCount: 8,
+                              },
+                              opt.value,
+                            );
+                          }}
+                          className="rounded-md px-2 py-1"
+                          style={{
+                            backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                            color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => rewardPreviewEngine.previewLadder(settings.rewardSoundVolume)}
+                    className="tactile-btn hover-surface inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--bg-canvas)',
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Volume2 className="h-3.5 w-3.5" style={{ color: 'var(--accent-source)' }} />
+                    <span>{t(locale, 'rewardPreviewBtn')}</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Theme Selector */}

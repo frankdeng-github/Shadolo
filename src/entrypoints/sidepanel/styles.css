@@ -22,6 +22,8 @@
   --semantic-close-soft: rgba(184, 107, 17, 0.12);
   --semantic-missed: #C4312B;
   --semantic-missed-soft: rgba(196, 49, 43, 0.11);
+  --reward-gold: #B67608;
+  --reward-gold-soft: rgba(182, 118, 8, 0.12);
 
   /* Emil Motion Tokens */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -49,6 +51,8 @@
   --semantic-close-soft: rgba(227, 154, 59, 0.14);
   --semantic-missed: #F05D57;
   --semantic-missed-soft: rgba(240, 93, 87, 0.14);
+  --reward-gold: #E8B149;
+  --reward-gold-soft: rgba(232, 177, 73, 0.16);
 }
 
 * {
@@ -132,6 +136,84 @@ body,
   will-change: transform;
 }
 
+/* One-shot Acoustic Studio reward animations (GPU transform/opacity only, never scale(0)) */
+.reward-score-settle {
+  animation: shadoloScoreSettle 220ms var(--ease-out) both;
+}
+
+.reward-badge-pop {
+  animation: shadoloBadgePop 240ms var(--ease-out) both;
+}
+
+.reward-particle {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform, opacity;
+  animation: shadoloParticleBurst 440ms var(--ease-out) both;
+}
+
+.reward-card-sheen {
+  transform-origin: left center;
+  will-change: transform, opacity;
+  animation: shadoloCardSheen 380ms var(--ease-out) both;
+}
+
+@keyframes shadoloScoreSettle {
+  0% {
+    opacity: 0.72;
+    transform: translateY(3px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes shadoloBadgePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes shadoloParticleBurst {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.6) rotate(0deg);
+  }
+  20% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--dx, 0px), var(--dy, -24px), 0) scale(0.45) rotate(var(--rot, 0deg));
+  }
+}
+
+@keyframes shadoloCardSheen {
+  0% {
+    opacity: 0.9;
+    transform: scaleX(0.08);
+  }
+  55% {
+    opacity: 0.7;
+    transform: scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1);
+  }
+}
+
 /* Keycap badges */
 .keycap {
   display: inline-flex;
@@ -171,9 +253,17 @@ body,
 /* Reduced motion compliance */
 @media (prefers-reduced-motion: reduce) {
   .tactile-btn,
-  .radix-pop-content {
+  .radix-pop-content,
+  .reward-score-settle,
+  .reward-badge-pop,
+  .reward-particle,
+  .reward-card-sheen {
     transition: opacity 120ms ease;
     animation: none !important;
+  }
+  .reward-particle,
+  .reward-card-sheen {
+    display: none !important;
   }
   .tactile-btn:active:not(:disabled) {
     transform: none;

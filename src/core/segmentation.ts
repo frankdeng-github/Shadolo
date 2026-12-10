@@ -150,11 +150,11 @@ export function coalescePlainSentences(
 }
 
 /**
- * Single authoritative calculation of padded YouTube playback boundaries.
+ * Single authoritative calculation of padded video playback boundaries (YouTube / Netflix).
  * Allows controlled overlap between adjacent shadowing cards so final syllables
  * are never clipped, with extra automatic padding on coarse interpolated boundaries.
  */
-export function resolveYoutubePlaybackWindow(
+export function resolveVideoPlaybackWindow(
   audio: {
     startMs: number;
     endMs: number;
@@ -173,6 +173,9 @@ export function resolveYoutubePlaybackWindow(
   );
   return { startMs, endMs };
 }
+
+/** Backward-compatible alias for resolveVideoPlaybackWindow. */
+export const resolveYoutubePlaybackWindow = resolveVideoPlaybackWindow;
 
 const CJK_LANG_PREFIXES = ['zh', 'ja', 'yue', 'wuu'];
 
@@ -223,11 +226,14 @@ export function extractTextFromHtmlBlocks(html: string): string {
 
 /**
  * Strip non-speech caption artifacts like [Music], (Applause), ♪ lyrics ♪,
- * and leading transcript speaker markers like ">> Speaker:" or "HOST:".
+ * leading speaker dashes ("- Hello.\n- Hi."), and transcript speaker markers like ">> Speaker:" or "HOST:".
  */
 export function cleanCaptionText(raw: string): string {
   return raw
     .replace(/\u200B|\uFEFF/g, '')
+    .replace(/\r\n/g, '\n')
+    // Remove leading speaker dialogue dashes on each caption line ("- Hello." / "– Wait.") without touching hyphenated words
+    .replace(/(?:^|\n)\s*[-–—]\s+/g, ' ')
     // Remove bracketed/parenthesized sound cues: [Music], [Laughter], (applause), （音乐）
     .replace(/\[[^\]]{1,40}\]/g, ' ')
     .replace(/\((?:music|applause|laughter|cheering|sighs?|groans?|inaudible|silence|crosstalk|sfx)[^)]*\)/gi, ' ')

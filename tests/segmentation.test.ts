@@ -9,10 +9,13 @@ import {
 } from '../src/core/segmentation';
 
 describe('Caption Cleaning & Multilingual Segmentation', () => {
-  it('strips [Music], (applause), music notes, and speaker prefixes', () => {
+  it('strips [Music], (applause), music notes, speaker prefixes, and dialogue dashes without breaking hyphenated words', () => {
     expect(cleanCaptionText('[Music] >> HOST: Welcome back! ♪')).toBe('Welcome back!');
     expect(cleanCaptionText('（音乐）你好世界 [Laughter]')).toBe('你好世界');
     expect(cleanCaptionText('SPEAKER 1: Let us begin.')).toBe('Let us begin.');
+    expect(cleanCaptionText('- Are you sure?\n- It is well-known.')).toBe(
+      'Are you sure? It is well-known.',
+    );
   });
 
   it('does not split sentences on common English abbreviations or decimals', () => {

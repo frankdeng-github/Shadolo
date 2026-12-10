@@ -102,20 +102,20 @@ export const GuideApp: React.FC = () => {
       img: '01-active-practice.png',
       icon: Youtube,
       accent: 'var(--accent-record)',
-      titleZh: 'YouTube 视频原声逐句跟读',
-      titleEn: 'Native YouTube Sentence-by-Sentence Shadowing',
+      titleZh: 'YouTube & Netflix 视频原声逐句跟读',
+      titleEn: 'Native YouTube & Netflix Sentence-by-Sentence Shadowing',
       bullets: [
         {
-          zh: '打开任意带字幕的 YouTube 视频，点击工具栏 Shadolo 图标（或按 Alt+Shift+S）打开侧边栏，再点 Load Active YouTube / Article。',
-          en: 'Open any captioned YouTube video, click the Shadolo toolbar icon (or press Alt+Shift+S), then click Load Active YouTube / Article.',
+          zh: '打开任意带字幕的 YouTube 或 Netflix 视频（从首页点进剧集免刷新直读），点击工具栏 Shadolo 图标（或按 Alt+Shift+S）打开侧边栏，再点载入按钮。',
+          en: 'Open any captioned YouTube or Netflix video (navigating from Netflix browse captures subtitles automatically), press Alt+Shift+S, then click Load.',
         },
         {
-          zh: '毫秒级 json3 字幕自动切句并清洗 [Music]/[Applause] 噪音，句尾由 requestVideoFrameCallback 精准暂停，贴片广告期间自动静默等待。',
-          en: 'Millisecond json3 captions strip [Music]/[Applause] cues, pause cleanly via requestVideoFrameCallback, and pause automatically during ads.',
+          zh: '毫秒级字幕（YouTube json3 / 转写文稿、Netflix TTML & WebVTT）自动切句并清洗音效噪音与日语振假名，句尾精准暂停，广告期间自动静默等待。',
+          en: 'Millisecond captions (YouTube json3/transcript, Netflix TTML & WebVTT) strip sound cues & ruby furigana, pause cleanly at sentence end, and wait during ads.',
         },
         {
-          zh: '支持「听完复述」与「同步影子跟读（Sync Shadow）」双模式，随时切换盲听遮罩 (B)、倍速 (0.7x–1.3x) 与单句循环。',
-          en: 'Switch between Listen & Repeat and Sync Shadow, with Blind Listen mask (B), speed (0.7x–1.3x), and single-sentence loops.',
+          zh: '支持「听完复述」与「同步影子跟读（Sync Shadow）」双模式，随时切换字幕轨（含 CC）、盲听遮罩 (B)、倍速 (0.7x–1.3x) 与单句循环。',
+          en: 'Switch between Listen & Repeat and Sync Shadow, with caption track switching (including CC), Blind Listen mask (B), speed (0.7x–1.3x), and sentence loops.',
         },
       ],
     },
@@ -287,8 +287,8 @@ export const GuideApp: React.FC = () => {
             <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.02em] sm:text-[34px]">
               <BiCopy
                 locale={locale}
-                zh="把任意 YouTube 视频或网页文章，变成你的影子跟读工作室"
-                en="Turn any YouTube video or web article into one calm shadowing studio"
+                zh="把任意 YouTube / Netflix 视频或网页文章，变成你的影子跟读工作室"
+                en="Turn any YouTube or Netflix video or web article into one calm shadowing studio"
               />
             </h1>
             <p className="text-[15px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -329,8 +329,8 @@ export const GuideApp: React.FC = () => {
               <p className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 <BiCopy
                   locale={locale}
-                  zh="YouTube 毫秒级字幕直读，直接切片原声播放并精确在句尾暂停，无需重复合成。"
-                  en="Reads millisecond YouTube captions and slices original video audio directly with frame-accurate pauses."
+                  zh="YouTube & Netflix 毫秒级字幕直读，直接切片原声播放并精确在句尾暂停，无需重复合成。"
+                  en="Reads millisecond YouTube & Netflix captions and slices original video audio directly with frame-accurate pauses."
                 />
               </p>
             </div>

@@ -101,9 +101,9 @@ export default defineBackground(() => {
     }
 
     if (
-      message.type === 'SHADOLO_YT_PLAY_SEGMENT' ||
-      message.type === 'SHADOLO_YT_PAUSE' ||
-      message.type === 'SHADOLO_YT_SET_RATE'
+      message.type === 'SHADOLO_VIDEO_PLAY_SEGMENT' ||
+      message.type === 'SHADOLO_VIDEO_PAUSE' ||
+      message.type === 'SHADOLO_VIDEO_SET_RATE'
     ) {
       chrome.tabs
         .sendMessage(message.tabId, message)
@@ -131,7 +131,7 @@ export default defineBackground(() => {
         ) {
           sendResponse({
             ok: false,
-            error: `Cannot read "${tabUrl.split('/')[0]}//" page. Switch to a webpage or YouTube video.`,
+            error: `Cannot read "${tabUrl.split('/')[0]}//" page. Switch to a webpage, YouTube, or Netflix video.`,
           });
           return;
         }
@@ -152,6 +152,12 @@ export default defineBackground(() => {
                 target: { tabId },
                 world: 'MAIN',
                 files: ['content-scripts/youtube-bridge.js'],
+              });
+            } else if (/netflix\.com\//i.test(tabUrl)) {
+              await chrome.scripting.executeScript({
+                target: { tabId },
+                world: 'MAIN',
+                files: ['content-scripts/netflix-bridge.js'],
               });
             }
             await chrome.scripting.executeScript({

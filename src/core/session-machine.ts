@@ -5,6 +5,7 @@ import type {
   ShadowMode,
   ShadowUnit,
 } from './types';
+import { computeNextComboState } from './rewards';
 
 export interface SessionState {
   sessionId: string | null;
@@ -22,6 +23,9 @@ export interface SessionState {
   liveTranscript: string;
   latestScore: ScoreResult | null;
   scoresByIndex: Record<number, number>;
+  comboStreak: number;
+  bestComboStreak: number;
+  lastComboUnitIndex: number | null;
   errorMessage: string | null;
 }
 
@@ -63,6 +67,9 @@ export function createInitialSessionState(overrides?: Partial<SessionState>): Se
     liveTranscript: '',
     latestScore: null,
     scoresByIndex: {},
+    comboStreak: 0,
+    bestComboStreak: 0,
+    lastComboUnitIndex: null,
     errorMessage: null,
     ...overrides,
   };
@@ -104,6 +111,9 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         liveTranscript: '',
         latestScore: null,
         scoresByIndex: {},
+        comboStreak: 0,
+        bestComboStreak: 0,
+        lastComboUnitIndex: null,
         errorMessage: null,
       };
     }
@@ -198,12 +208,24 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         action.score !== null
           ? { ...state.scoresByIndex, [state.currentIndex]: action.score.score }
           : state.scoresByIndex;
+      const nextCombo = computeNextComboState(
+        {
+          comboStreak: state.comboStreak,
+          bestComboStreak: state.bestComboStreak,
+          lastComboUnitIndex: state.lastComboUnitIndex,
+        },
+        action.score?.score ?? null,
+        state.currentIndex,
+      );
       return {
         ...state,
         phase: 'comparing',
         pttActive: false,
         latestScore: action.score,
         scoresByIndex: nextScores,
+        comboStreak: nextCombo.comboStreak,
+        bestComboStreak: nextCombo.bestComboStreak,
+        lastComboUnitIndex: nextCombo.lastComboUnitIndex,
       };
     }
 

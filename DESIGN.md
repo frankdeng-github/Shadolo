@@ -120,3 +120,4 @@
 
 - **Recording Visualizer:** Drive bar heights strictly from live `AnalyserNode` RMS/frequency buckets rather than CSS keyframe pulse animations. *Why:* Acoustic instrument honesty — users instantly verify whether their mic is actually picking up sound.
 - **Countdown Bar:** Use GPU-composited `transform: scaleX()` instead of animating `width`. *Why:* Eliminates per-frame layout recalculations inside the narrow Side Panel during score review.
+- **Acoustic Reward Chimes & Bursts:** Synthesize short (`160–380ms`) lowpass-filtered Web Audio chimes only for positive tiers (`>=60%`), never buzz on low scores, fade out within `25ms` on any audio action (`A`/`R`/`N`/`Space`), and gate particle/sheen micro-celebrations strictly once per `attemptToken` using GPU `transform`/`opacity` only. *Why:* Delivers progressive audio closure and combo momentum without competing with spoken reference audio or fatiguing high-frequency practice.

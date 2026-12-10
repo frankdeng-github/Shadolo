@@ -134,4 +134,77 @@ describe('Unified Shadowing Session State Machine', () => {
     expect(getAutoAdvanceDelayMs(70)).toBe(3200);
     expect(getAutoAdvanceDelayMs(40)).toBe(4500);
   });
+
+  it('tracks combo streak across distinct units and resets on low score or new session', () => {
+    const makeScore = (score: number) => ({
+      score,
+      rawRecall: score,
+      words: [],
+      userWords: [],
+      matchedCount: 2,
+      exactCount: 2,
+      closeCount: 0,
+      extraCount: 0,
+      totalCount: 2,
+      spokenText: 'test',
+    });
+
+    let state = createInitialSessionState();
+    state = sessionReducer(state, {
+      type: 'LOAD_SESSION',
+      sessionId: 's1',
+      units: makeUnits(),
+    });
+
+    // Unit 0: 88% -> 1x streak
+    state = sessionReducer(state, { type: 'PLAY_SOURCE', index: 0 });
+    state = sessionReducer(state, { type: 'SOURCE_ENDED' });
+    state = sessionReducer(state, {
+      type: 'FINISH_RECORDING',
+      token: state.attemptToken,
+      score: makeScore(88),
+    });
+    expect(state.comboStreak).toBe(1);
+    expect(state.bestComboStreak).toBe(1);
+
+    // Retry unit 0 at 94%: stays 1x (no farming on same unit)
+    state = sessionReducer(state, { type: 'START_RECORDING' });
+    state = sessionReducer(state, {
+      type: 'FINISH_RECORDING',
+      token: state.attemptToken,
+      score: makeScore(94),
+    });
+    expect(state.comboStreak).toBe(1);
+
+    // Advance to unit 1: 75% -> 2x streak
+    state = sessionReducer(state, { type: 'NEXT_UNIT' });
+    state = sessionReducer(state, { type: 'SOURCE_ENDED' });
+    state = sessionReducer(state, {
+      type: 'FINISH_RECORDING',
+      token: state.attemptToken,
+      score: makeScore(75),
+    });
+    expect(state.comboStreak).toBe(2);
+    expect(state.bestComboStreak).toBe(2);
+
+    // Low score (<60%) resets active streak while preserving bestComboStreak
+    state = sessionReducer(state, { type: 'START_RECORDING' });
+    state = sessionReducer(state, {
+      type: 'FINISH_RECORDING',
+      token: state.attemptToken,
+      score: makeScore(40),
+    });
+    expect(state.comboStreak).toBe(0);
+    expect(state.bestComboStreak).toBe(2);
+
+    // Loading a fresh session clears both counters
+    state = sessionReducer(state, {
+      type: 'LOAD_SESSION',
+      sessionId: 's2',
+      units: makeUnits(),
+    });
+    expect(state.comboStreak).toBe(0);
+    expect(state.bestComboStreak).toBe(0);
+    expect(state.lastComboUnitIndex).toBeNull();
+  });
 });

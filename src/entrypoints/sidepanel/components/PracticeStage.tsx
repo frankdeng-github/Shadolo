@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Film,
   Mic,
   Play,
   RotateCcw,
@@ -25,14 +26,17 @@ import {
   Loader2,
   AlertCircle,
 } from 'lucide-react';
-import type {
-  AsrPrivacyMode,
-  CaptionTrackInfo,
-  MistakeWordEntry,
-  ShadowMode,
-  ShadowUnit,
-  UiLocale,
-  UserSettings,
+import {
+  getAudioVideoPlatform,
+  getVideoPlatformLabel,
+  isVideoSegmentAudio,
+  type AsrPrivacyMode,
+  type CaptionTrackInfo,
+  type MistakeWordEntry,
+  type ShadowMode,
+  type ShadowUnit,
+  type UiLocale,
+  type UserSettings,
 } from '../../../core/types';
 import { t } from '../../../core/i18n';
 import { buildMistakeId, normalizeMistakeWord } from '../../../core/mistakes';
@@ -43,7 +47,9 @@ import {
   getQuickVoiceOptions,
 } from '../../../tts/voice-presets';
 import { getAutoAdvanceDelayMs, type SessionState } from '../../../core/session-machine';
+import { getRewardTier } from '../../../core/rewards';
 import { LiveMicMeter, WaveformBars } from './WaveformBars';
+import { ScoreRewardBanner } from './ScoreRewardBanner';
 import { synthesizeDeterministicPeaks } from '../../../audio/waveform';
 
 interface PracticeStageProps {
@@ -85,6 +91,7 @@ interface PracticeStageProps {
   onCycleRate: () => void;
   onCycleLoop: () => void;
   onToggleAutoAdvance: (enabled: boolean) => void;
+  onToggleRewardSound: () => void;
   onOpenSettings: () => void;
   onOpenGuide: () => void;
   onOpenMicSetup: () => void;
@@ -164,6 +171,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
   onCycleRate,
   onCycleLoop,
   onToggleAutoAdvance,
+  onToggleRewardSound,
   onOpenSettings,
   onOpenGuide,
   onOpenMicSetup,
@@ -377,30 +385,18 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
       : synthesizeDeterministicPeaks(currentUnit.text.length * 31 + currentUnit.index, 48);
 
   const sourceDurationMs =
-    currentUnit.audio.kind === 'youtube-segment'
+    isVideoSegmentAudio(currentUnit.audio)
       ? Math.max(500, currentUnit.audio.endMs - currentUnit.audio.startMs)
       : currentUnit.audio.kind === 'tts-blob'
         ? currentUnit.audio.durationMs
         : Math.max(1500, Math.round((currentUnit.text.length / 13) * 1000));
 
   const scoreValue = state.latestScore?.score ?? null;
-  const scoreColor =
-    scoreValue === null
-      ? 'var(--text-primary)'
-      : scoreValue >= 80
-        ? 'var(--semantic-correct)'
-        : scoreValue >= 55
-          ? 'var(--semantic-close)'
-          : 'var(--semantic-missed)';
-
-  const scoreBadgeText =
-    scoreValue === null
-      ? t(locale, 'audioReadyLabel')
-      : scoreValue >= 85
-        ? t(locale, 'cadenceStrong')
-        : scoreValue >= 65
-          ? t(locale, 'cadenceSolid')
-          : t(locale, 'cadenceRetry');
+  const scoreTier = scoreValue !== null ? getRewardTier(scoreValue) : null;
+  const showCardSheen =
+    isComparing &&
+    settings.rewardFeedbackMode !== 'off' &&
+    (scoreTier === 'awesome' || scoreTier === 'perfect');
 
   const countdownRatio =
     countdownTotalRef.current > 0 ? Math.max(0, countdownRemainingMs / countdownTotalRef.current) : 0;
@@ -431,12 +427,14 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
           >
             {currentUnit.sourceKind === 'youtube' ? (
               <Youtube className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-record)' }} />
+            ) : currentUnit.sourceKind === 'netflix' ? (
+              <Film className="h-3.5 w-3.5 shrink-0" style={{ color: '#E50914' }} />
             ) : (
               <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-source)' }} />
             )}
             <span className="truncate">
-              {currentUnit.audio.kind === 'youtube-segment'
-                ? `YouTube · ${currentUnit.lang} · ${formatMs(currentUnit.audio.startMs)}`
+              {isVideoSegmentAudio(currentUnit.audio)
+                ? `${getVideoPlatformLabel(getAudioVideoPlatform(currentUnit.audio)!)} · ${currentUnit.lang} · ${formatMs(currentUnit.audio.startMs)}`
                 : currentUnit.audio.kind === 'tts-blob'
                   ? `TTS · ${formatShortVoiceLabel(
                       settings.ttsProvider === 'google-cloud'
@@ -455,7 +453,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
           </span>
 
           {/* Direct Voice / Model Role Switcher for Article / Text TTS (Google Cloud, Gemini & OpenAI-compat) */}
-          {currentUnit.audio.kind !== 'youtube-segment' &&
+          {!isVideoSegmentAudio(currentUnit.audio) &&
             (settings.ttsProvider === 'google-cloud' ||
               settings.ttsProvider === 'gemini' ||
               settings.ttsProvider === 'openai-compat') && (
@@ -537,7 +535,10 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
             )}
 
           {tracks.length > 1 && (
-            <Select.Root value={activeTrackCode || tracks[0]?.languageCode || ''} onValueChange={onSelectTrack}>
+            <Select.Root
+              value={activeTrackCode || tracks[0]?.trackId || tracks[0]?.languageCode || ''}
+              onValueChange={onSelectTrack}
+            >
               <Select.Trigger
                 aria-label="Caption track"
                 className="tactile-btn inline-flex h-6 items-center gap-0.5 rounded-md border px-1.5 text-[11px]"
@@ -554,24 +555,29 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
                 <Select.Content
                   position="popper"
                   sideOffset={4}
-                  className="radix-pop-content z-50 overflow-hidden rounded-lg border p-1 shadow-lg"
+                  className="radix-pop-content z-50 max-h-64 overflow-y-auto rounded-lg border p-1 shadow-lg"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-strong)',
                   }}
                 >
                   <Select.Viewport>
-                    {tracks.map((track) => (
-                      <Select.Item
-                        key={`${track.languageCode}-${track.isAutoGenerated}`}
-                        value={track.languageCode}
-                        className="cursor-pointer rounded-md px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-subtle)]"
-                      >
-                        <Select.ItemText>
-                          {track.name} ({track.languageCode})
-                        </Select.ItemText>
-                      </Select.Item>
-                    ))}
+                    {tracks.map((track) => {
+                      const trackValue = track.trackId ?? track.languageCode;
+                      return (
+                        <Select.Item
+                          key={`${trackValue}-${track.isAutoGenerated}`}
+                          value={trackValue}
+                          className="cursor-pointer rounded-md px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-subtle)]"
+                        >
+                          <Select.ItemText>
+                            {track.name.toLowerCase() === track.languageCode.toLowerCase()
+                              ? track.name
+                              : `${track.name} (${track.languageCode})`}
+                          </Select.ItemText>
+                        </Select.Item>
+                      );
+                    })}
                   </Select.Viewport>
                 </Select.Content>
               </Select.Portal>
@@ -699,48 +705,38 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
           </div>
         )}
 
-        {/* Compare Score Header (Screen 2) */}
+        {/* Compare Score Header (Screen 2) with Acoustic Studio Rewards */}
         {isComparing && (
-          <div className="flex items-center justify-between px-0.5">
-            <div className="flex items-baseline gap-3">
-              <span
-                className="font-mono-tabular text-[34px] font-bold leading-none tracking-tight"
-                style={{ color: scoreColor }}
-              >
-                {scoreValue !== null ? `${scoreValue}%` : 'A/B'}
-              </span>
-              <div className="flex flex-col">
-                <span className="text-[13px] font-semibold">
-                  {state.latestScore
-                    ? `${state.latestScore.matchedCount} / ${state.latestScore.totalCount} ${t(locale, 'wordsMatched')}`
-                    : t(locale, 'audioReadyLabel')}
-                </span>
-                <span className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                  {scoreBadgeText}
-                </span>
-              </div>
-            </div>
-            <span
-              className="font-mono-tabular rounded-lg border px-2 py-1 text-[11.5px]"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              {playbackRate.toFixed(2).replace(/\.00$/, '.0')}x
-            </span>
-          </div>
+          <ScoreRewardBanner
+            locale={locale}
+            latestScore={state.latestScore}
+            attemptToken={state.attemptToken}
+            comboStreak={state.comboStreak}
+            playbackRate={playbackRate}
+            rewardFeedbackMode={settings.rewardFeedbackMode}
+            onToggleRewardSound={onToggleRewardSound}
+          />
         )}
 
         {/* Primary Sentence Card (Active or Original Word Diff) */}
         <div
-          className="rounded-xl border p-4"
+          className="relative overflow-hidden rounded-xl border p-4"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
           }}
         >
+          {showCardSheen && (
+            <div
+              key={`sheen-${state.attemptToken}`}
+              aria-hidden="true"
+              className="reward-card-sheen pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+              style={{
+                backgroundColor:
+                  scoreTier === 'perfect' ? 'var(--reward-gold)' : 'var(--semantic-correct)',
+              }}
+            />
+          )}
           {isComparing && state.latestScore ? (
             <>
               <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px]">
