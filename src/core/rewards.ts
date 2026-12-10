@@ -1,5 +1,7 @@
 export type RewardTier = 'retry' | 'good' | 'great' | 'awesome' | 'perfect';
 
+export type RewardVoiceClip = 'good' | 'great' | 'awesome' | 'perfect' | 'unbelievable';
+
 export interface ComboState {
   comboStreak: number;
   bestComboStreak: number;
@@ -8,6 +10,7 @@ export interface ComboState {
 
 export interface RewardEvaluation {
   tier: RewardTier;
+  voiceClip: RewardVoiceClip | null;
   score: number;
   isFlawless: boolean;
   comboStreak: number;
@@ -22,7 +25,7 @@ export interface SessionScoreSummary {
   bestComboStreak: number;
 }
 
-export const REWARD_TIER_THRESHOLDS = {
+const REWARD_TIER_THRESHOLDS = {
   good: 60,
   great: 70,
   awesome: 80,
@@ -104,15 +107,28 @@ export function evaluateReward(score: number, comboStreak: number): RewardEvalua
   const normalized = Math.max(0, Math.min(100, Math.round(score)));
   const tier = getRewardTier(normalized);
   const safeCombo = Math.max(0, Math.floor(comboStreak));
+  const isFlawless = normalized >= 100;
+  const isUnbelievable = isFlawless || (tier === 'perfect' && safeCombo >= 5);
+
+  const voiceClip: RewardVoiceClip | null =
+    tier === 'retry'
+      ? null
+      : isUnbelievable
+        ? 'unbelievable'
+        : tier;
+
+  const particleCount =
+    tier === 'perfect' ? 16 : tier === 'awesome' ? 10 : tier === 'great' ? 6 : 0;
 
   return {
     tier,
+    voiceClip,
     score: normalized,
-    isFlawless: normalized >= 100,
+    isFlawless,
     comboStreak: safeCombo,
     semitoneShift: tier === 'retry' ? 0 : getComboPitchSemitones(safeCombo),
     isMilestone: tier !== 'retry' && isComboMilestone(safeCombo),
-    particleCount: tier === 'perfect' ? 14 : tier === 'awesome' ? 8 : 0,
+    particleCount,
   };
 }
 

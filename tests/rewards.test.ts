@@ -49,25 +49,43 @@ describe('Tiered Acoustic Rewards & Combo Progression', () => {
 
     const retryEval = evaluateReward(42, 3);
     expect(retryEval.tier).toBe('retry');
+    expect(retryEval.voiceClip).toBeNull();
     expect(retryEval.semitoneShift).toBe(0);
     expect(retryEval.isMilestone).toBe(false);
     expect(retryEval.particleCount).toBe(0);
 
     const goodEval = evaluateReward(66, 2);
     expect(goodEval.tier).toBe('good');
+    expect(goodEval.voiceClip).toBe('good');
     expect(goodEval.semitoneShift).toBe(1);
     expect(goodEval.particleCount).toBe(0);
 
+    const greatEval = evaluateReward(74, 2);
+    expect(greatEval.tier).toBe('great');
+    expect(greatEval.voiceClip).toBe('great');
+    expect(greatEval.particleCount).toBe(6);
+
     const awesomeEval = evaluateReward(85, 3);
     expect(awesomeEval.tier).toBe('awesome');
+    expect(awesomeEval.voiceClip).toBe('awesome');
     expect(awesomeEval.isMilestone).toBe(true);
-    expect(awesomeEval.particleCount).toBe(8);
+    expect(awesomeEval.particleCount).toBe(10);
+
+    const perfectEval = evaluateReward(94, 2);
+    expect(perfectEval.tier).toBe('perfect');
+    expect(perfectEval.voiceClip).toBe('perfect');
+    expect(perfectEval.particleCount).toBe(16);
+
+    const streakPerfectEval = evaluateReward(92, 5);
+    expect(streakPerfectEval.tier).toBe('perfect');
+    expect(streakPerfectEval.voiceClip).toBe('unbelievable');
 
     const flawlessEval = evaluateReward(100, 5);
     expect(flawlessEval.tier).toBe('perfect');
+    expect(flawlessEval.voiceClip).toBe('unbelievable');
     expect(flawlessEval.isFlawless).toBe(true);
     expect(flawlessEval.isMilestone).toBe(true);
-    expect(flawlessEval.particleCount).toBe(14);
+    expect(flawlessEval.particleCount).toBe(16);
   });
 
   it('prevents same-sentence combo farming while preserving grace-band streaks', () => {

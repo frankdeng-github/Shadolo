@@ -84,7 +84,7 @@ const ENGLISH_CONTRACTIONS: Record<string, string> = {
  * - Normalizes curly apostrophes to straight "'"
  * - Preserves ALL Unicode letters (\p{L}) and numbers (\p{N}) across EN, ZH, JA, KO, FR, DE, ES, RU, AR...
  */
-export function normalizeText(text: string): string {
+function normalizeText(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()

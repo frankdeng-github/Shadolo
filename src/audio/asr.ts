@@ -1,4 +1,6 @@
 import type { AsrPrivacyMode, UserSettings } from '../core/types';
+import { defaultCloudClient, type ShadoloCloudClient } from '../cloud/client';
+import { logIgnoredError } from '../core/log';
 
 interface ChromeSpeechRecognitionConstructor {
   new (): ChromeSpeechRecognition;
@@ -215,8 +217,8 @@ export class ShadowAsrEngine {
     if (this.recognition) {
       try {
         this.recognition.abort();
-      } catch {
-        // ignore
+      } catch (err) {
+        logIgnoredError('asr:abort', err);
       }
       this.recognition = null;
     }
@@ -310,7 +312,7 @@ export function encodePcmToWav(samples: Float32Array, sampleRate = 16000): Blob 
  * Decode recorded WebM/Ogg audio Blob and downsample to 16kHz mono PCM WAV
  * for universal compatibility with SiliconFlow SenseVoiceSmall & Whisper endpoints.
  */
-export async function convertBlobToWav16k(blob: Blob): Promise<{ blob: Blob; filename: string }> {
+async function convertBlobToWav16k(blob: Blob): Promise<{ blob: Blob; filename: string }> {
   if (blob.type === 'audio/wav' || blob.type === 'audio/wave') {
     return { blob, filename: 'clip.wav' };
   }
@@ -360,20 +362,68 @@ export function resolveApiAsrCredentials(settings: UserSettings): {
 }
 
 export function isApiAsrConfigured(settings: UserSettings): boolean {
+  if (settings.asrProvider === 'shadolo-cloud') return true;
   if (settings.asrProvider !== 'openai-compat') return false;
   const creds = resolveApiAsrCredentials(settings);
   return Boolean(creds.baseUrl && creds.apiKey && creds.model);
 }
 
+function resolveCompactCloudFilename(mimeType: string): string | null {
+  const lower = (mimeType || '').toLowerCase();
+  if (lower.includes('webm')) return 'clip.webm';
+  if (lower.includes('ogg')) return 'clip.ogg';
+  if (lower.includes('mp4') || lower.includes('m4a')) return 'clip.m4a';
+  if (lower.includes('mpeg') || lower.includes('mp3')) return 'clip.mp3';
+  if (lower.includes('wav')) return 'clip.wav';
+  return null;
+}
+
+async function transcribeViaShadoloCloud(
+  rawBlob: Blob,
+  settings: UserSettings,
+  deps: {
+    convertWav?: typeof convertBlobToWav16k;
+    cloudClient?: ShadoloCloudClient;
+    durationSec?: number;
+    lang?: string;
+  },
+): Promise<string> {
+  const client = deps.cloudClient ?? defaultCloudClient;
+  const convertFn = deps.convertWav ?? convertBlobToWav16k;
+  const compactFilename = resolveCompactCloudFilename(rawBlob.type);
+  const payload =
+    compactFilename && !deps.convertWav
+      ? { blob: rawBlob, filename: compactFilename }
+      : await convertFn(rawBlob);
+
+  const res = await client.transcribeAsr({
+    blob: payload.blob,
+    filename: payload.filename,
+    durationSec: deps.durationSec ?? 6,
+    lang: deps.lang || settings.defaultLang || 'en-US',
+  });
+  return res.text;
+}
+
 /**
- * Transcribe a recorded audio Blob via OpenAI-compatible `/audio/transcriptions`
- * (e.g. SiliconFlow free `FunAudioLLM/SenseVoiceSmall` or `TeleAI/TeleSpeechASR`).
+ * Transcribe a recorded audio Blob via Shadolo Cloud Gateway (Groq Whisper Turbo / SenseVoice)
+ * or OpenAI-compatible `/audio/transcriptions`.
  */
 export async function transcribeAudioViaApi(
   rawBlob: Blob,
   settings: UserSettings,
-  deps: { fetchImpl?: typeof fetch; convertWav?: typeof convertBlobToWav16k } = {},
+  deps: {
+    fetchImpl?: typeof fetch;
+    convertWav?: typeof convertBlobToWav16k;
+    cloudClient?: ShadoloCloudClient;
+    durationSec?: number;
+    lang?: string;
+  } = {},
 ): Promise<string> {
+  if (settings.asrProvider === 'shadolo-cloud') {
+    return transcribeViaShadoloCloud(rawBlob, settings, deps);
+  }
+
   const fetchImpl = deps.fetchImpl ?? fetch;
   const convertFn = deps.convertWav ?? convertBlobToWav16k;
   const { baseUrl, apiKey, model } = resolveApiAsrCredentials(settings);
@@ -394,9 +444,7 @@ export async function transcribeAudioViaApi(
 
   const resp = await fetchImpl(endpoint, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-    },
+    headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
   });
 
@@ -406,7 +454,6 @@ export async function transcribeAudioViaApi(
   }
 
   const data = (await resp.json()) as { text?: string };
-  // Strip SenseVoice special metadata tags (<|en|>) and stray audio event emojis (e.g. 🎼, 👏)
   return (data.text ?? '')
     .replace(/<\|[^|]+\|>/g, '')
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')

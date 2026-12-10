@@ -3,7 +3,7 @@ export const DEFAULT_WAVEFORM_BARS = 64;
 /**
  * Extract normalized [0.08..1.0] bar peaks from a decoded AudioBuffer.
  */
-export function extractPeaksFromBuffer(
+function extractPeaksFromBuffer(
   buffer: AudioBuffer,
   barCount = DEFAULT_WAVEFORM_BARS,
 ): number[] {

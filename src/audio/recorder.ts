@@ -1,5 +1,6 @@
 import { DEFAULT_WAVEFORM_BARS } from './waveform';
 import { encodePcmToWav } from './asr';
+import { logIgnoredError } from '../core/log';
 
 export interface RecordingResult {
   blob: Blob;
@@ -283,32 +284,28 @@ export class VoiceRecorder {
     }
     if (this.processorNode) {
       this.processorNode.onaudioprocess = null;
-      try {
-        this.processorNode.disconnect();
-      } catch {
-        // ignore
-      }
+      this.safeDisconnect(this.processorNode, 'recorder:processor');
       this.processorNode = null;
     }
     if (this.sourceNode) {
-      try {
-        this.sourceNode.disconnect();
-      } catch {
-        // ignore
-      }
+      this.safeDisconnect(this.sourceNode, 'recorder:source');
       this.sourceNode = null;
     }
     if (this.silentGain) {
-      try {
-        this.silentGain.disconnect();
-      } catch {
-        // ignore
-      }
+      this.safeDisconnect(this.silentGain, 'recorder:gain');
       this.silentGain = null;
     }
     if (this.audioCtx) {
-      void this.audioCtx.close().catch(() => {});
+      void this.audioCtx.close().catch((err) => logIgnoredError('recorder:closeCtx', err));
       this.audioCtx = null;
+    }
+  }
+
+  private safeDisconnect(node: AudioNode, context: string): void {
+    try {
+      node.disconnect();
+    } catch (err) {
+      logIgnoredError(context, err);
     }
   }
 }

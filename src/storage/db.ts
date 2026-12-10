@@ -4,8 +4,11 @@ import type {
   MistakeWordEntry,
   SavedCard,
   SessionProgressRecord,
+  SyncEntityType,
+  SyncTombstoneEntry,
   TtsProviderId,
 } from '../core/types';
+import { normalizeSessionUrl } from '../core/session-resume';
 
 export interface TtsCacheEntry {
   cacheKey: string;
@@ -44,6 +47,7 @@ export class ShadoloDatabase extends Dexie {
   savedCards!: Table<SavedCard, string>;
   recordings!: Table<RecordingEntry, string>;
   mistakeWords!: Table<MistakeWordEntry, string>;
+  syncTombstones!: Table<SyncTombstoneEntry, string>;
 
   constructor(name = 'shadolo_studio_db') {
     super(name);
@@ -59,6 +63,14 @@ export class ShadoloDatabase extends Dexie {
       savedCards: 'id, lang, sourceKind, updatedAt',
       recordings: 'id, createdAt',
       mistakeWords: 'id, status, lang, nextReviewAt, missCount, updatedAt',
+    });
+    this.version(3).stores({
+      ttsCache: 'cacheKey, provider, lastAccessedAt, createdAt',
+      sessions: 'sessionId, sourceUrl, updatedAt',
+      savedCards: 'id, lang, sourceKind, updatedAt',
+      recordings: 'id, createdAt',
+      mistakeWords: 'id, status, lang, nextReviewAt, missCount, updatedAt',
+      syncTombstones: 'key, entityType, deletedAtMs',
     });
   }
 }
@@ -170,13 +182,6 @@ export async function getRecording(
   return database.recordings.get(id);
 }
 
-export async function deleteRecording(
-  id: string,
-  database: ShadoloDatabase = db,
-): Promise<void> {
-  await database.recordings.delete(id);
-}
-
 export async function upsertSessionProgress(
   progress: SessionProgressRecord,
   database: ShadoloDatabase = db,
@@ -188,7 +193,58 @@ export async function getSessionProgressByUrl(
   sourceUrl: string,
   database: ShadoloDatabase = db,
 ): Promise<SessionProgressRecord | undefined> {
-  return database.sessions.where('sourceUrl').equals(sourceUrl).last();
+  const canonical = normalizeSessionUrl(sourceUrl);
+  const direct = await database.sessions.where('sourceUrl').equals(sourceUrl).toArray();
+  const candidates =
+    direct.length > 0
+      ? direct
+      : (await database.sessions.toArray()).filter(
+          (row) => canonical && normalizeSessionUrl(row.sourceUrl) === canonical,
+        );
+  if (candidates.length === 0) return undefined;
+  candidates.sort((a, b) => a.updatedAt - b.updatedAt);
+  return candidates[candidates.length - 1];
+}
+
+export async function deleteSessionProgress(
+  sessionId: string,
+  database: ShadoloDatabase = db,
+): Promise<void> {
+  await database.sessions.delete(sessionId);
+}
+
+export async function recordSyncTombstone(
+  entityType: SyncEntityType,
+  entityId: string,
+  deletedAtMs = Date.now(),
+  database: ShadoloDatabase = db,
+): Promise<void> {
+  await database.syncTombstones.put({
+    key: `${entityType}:${entityId}`,
+    entityType,
+    entityId,
+    deletedAtMs,
+  });
+}
+
+export async function clearSyncTombstone(
+  entityType: SyncEntityType,
+  entityId: string,
+  database: ShadoloDatabase = db,
+): Promise<void> {
+  await database.syncTombstones.delete(`${entityType}:${entityId}`);
+}
+
+export async function listSyncTombstones(
+  database: ShadoloDatabase = db,
+): Promise<SyncTombstoneEntry[]> {
+  return database.syncTombstones.toArray();
+}
+
+export async function listSessionProgress(
+  database: ShadoloDatabase = db,
+): Promise<SessionProgressRecord[]> {
+  return database.sessions.orderBy('updatedAt').reverse().toArray();
 }
 
 export async function upsertSavedCard(
@@ -196,6 +252,7 @@ export async function upsertSavedCard(
   database: ShadoloDatabase = db,
 ): Promise<void> {
   await database.savedCards.put(card);
+  await clearSyncTombstone('saved_card', card.id, database);
 }
 
 export async function listSavedCards(
@@ -207,12 +264,16 @@ export async function listSavedCards(
 export async function deleteSavedCard(
   id: string,
   database: ShadoloDatabase = db,
+  options: { recordTombstone?: boolean; deletedAtMs?: number } = {},
 ): Promise<void> {
   const existing = await database.savedCards.get(id);
   if (existing?.recordingId) {
     await database.recordings.delete(existing.recordingId);
   }
   await database.savedCards.delete(id);
+  if (options.recordTombstone !== false) {
+    await recordSyncTombstone('saved_card', id, options.deletedAtMs ?? Date.now(), database);
+  }
 }
 
 export async function listMistakeWords(
@@ -240,6 +301,7 @@ export async function bulkUpsertMistakeWords(
 ): Promise<void> {
   if (entries.length === 0) return;
   await database.mistakeWords.bulkPut(entries);
+  await database.syncTombstones.bulkDelete(entries.map((e) => `mistake_word:${e.id}`));
 }
 
 export async function upsertMistakeWord(
@@ -247,6 +309,7 @@ export async function upsertMistakeWord(
   database: ShadoloDatabase = db,
 ): Promise<void> {
   await database.mistakeWords.put(entry);
+  await clearSyncTombstone('mistake_word', entry.id, database);
 }
 
 export async function setMistakeWordStatus(
@@ -267,8 +330,12 @@ export async function setMistakeWordStatus(
 export async function deleteMistakeWord(
   id: string,
   database: ShadoloDatabase = db,
+  options: { recordTombstone?: boolean; deletedAtMs?: number } = {},
 ): Promise<void> {
   await database.mistakeWords.delete(id);
+  if (options.recordTombstone !== false) {
+    await recordSyncTombstone('mistake_word', id, options.deletedAtMs ?? Date.now(), database);
+  }
 }
 
 export async function getStorageStats(

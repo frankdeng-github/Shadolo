@@ -1,0 +1,20 @@
+# Copy to `.dev.vars` (gitignored) for local `wrangler dev`.
+# In production, set these with `npx wrangler secret put <NAME>`.
+
+JWT_SECRET=replace-with-32-plus-byte-random-secret
+SUPABASE_URL=https://your-project-ref.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=replace-with-supabase-service-role-key
+RESEND_API_KEY=re_replace_with_resend_key
+
+# Primary TTS (Azure Neural recommended; Google Cloud & SiliconFlow optional)
+AZURE_SPEECH_KEY=
+AZURE_SPEECH_REGION=eastasia
+GOOGLE_CLOUD_TTS_KEY=
+SILICONFLOW_API_KEY=
+
+# Primary ASR (Groq Whisper Large v3 Turbo recommended; SiliconFlow SenseVoice fallback)
+GROQ_API_KEY=
+
+# Stage 2 (optional): Overseas checkout & Google Sign-In
+# GOOGLE_OAUTH_CLIENT_ID=
+# CHECKOUT_WEBHOOK_SECRET=

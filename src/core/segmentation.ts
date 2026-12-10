@@ -20,7 +20,7 @@ export interface ChunkingBudget {
   maxGapMs: number;
 }
 
-export const CHUNKING_PRESETS: Record<ChunkingPreset, ChunkingBudget> = {
+const CHUNKING_PRESETS: Record<ChunkingPreset, ChunkingBudget> = {
   compact: {
     minWords: 1,
     maxWords: 20,
@@ -506,15 +506,65 @@ function mergeCjkSegments(segments: TimedSegment[]): TimedSentence[] {
   return sentences;
 }
 
-function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
-  const words: Array<{
-    word: string;
-    startMs: number;
-    endMs: number;
-    interpolatedStart: boolean;
-    interpolatedEnd: boolean;
-  }> = [];
+interface TimedWordToken {
+  word: string;
+  startMs: number;
+  endMs: number;
+  interpolatedStart: boolean;
+  interpolatedEnd: boolean;
+}
 
+function appendSegmentWordOffsets(
+  seg: TimedSegment,
+  segDuration: number,
+  out: TimedWordToken[],
+): void {
+  const validWords = (seg.words ?? [])
+    .map((w) => ({ word: cleanCaptionText(w.word), offsetMs: w.offsetMs }))
+    .filter((w) => w.word.length > 0);
+  for (let j = 0; j < validWords.length; j++) {
+    const w = validWords[j]!;
+    const wStart = seg.startMs + w.offsetMs;
+    const wNext = validWords[j + 1];
+    const wEnd = wNext ? seg.startMs + wNext.offsetMs : seg.startMs + segDuration;
+    out.push({
+      word: w.word,
+      startMs: wStart,
+      endMs: Math.max(wStart + 80, wEnd),
+      interpolatedStart: false,
+      interpolatedEnd: false,
+    });
+  }
+}
+
+function appendInterpolatedSegmentWords(
+  seg: TimedSegment,
+  segDuration: number,
+  out: TimedWordToken[],
+): void {
+  const tokens = seg.text.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return;
+
+  const weights = tokens.map((t) => Math.max(2, t.length) + 1.5);
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  let acc = 0;
+
+  for (let j = 0; j < tokens.length; j++) {
+    const wStart = seg.startMs + (segDuration * acc) / totalWeight;
+    acc += weights[j]!;
+    const wEnd = seg.startMs + (segDuration * acc) / totalWeight;
+    out.push({
+      word: tokens[j]!,
+      startMs: wStart,
+      endMs: Math.max(wStart + 60, wEnd),
+      interpolatedStart: j > 0,
+      interpolatedEnd: j < tokens.length - 1,
+    });
+  }
+}
+
+function extractTimedWordsFromSegments(segments: TimedSegment[]): TimedWordToken[] {
+  const words: TimedWordToken[] = [];
   for (let sIdx = 0; sIdx < segments.length; sIdx++) {
     const seg = segments[sIdx]!;
     const nextSeg = segments[sIdx + 1];
@@ -525,105 +575,71 @@ function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
           ? Math.max(300, nextSeg.startMs - seg.startMs)
           : 3000;
 
-    // If word-level offsets exist (from YouTube json3 segs[].tOffsetMs), use them directly!
     if (seg.words && seg.words.length > 0) {
-      const validWords = seg.words
-        .map((w) => ({ word: cleanCaptionText(w.word), offsetMs: w.offsetMs }))
-        .filter((w) => w.word.length > 0);
-      for (let j = 0; j < validWords.length; j++) {
-        const w = validWords[j]!;
-        const wStart = seg.startMs + w.offsetMs;
-        const wNext = validWords[j + 1];
-        const wEnd = wNext
-          ? seg.startMs + wNext.offsetMs
-          : seg.startMs + segDuration;
-        words.push({
-          word: w.word,
-          startMs: wStart,
-          endMs: Math.max(wStart + 80, wEnd),
-          interpolatedStart: false,
-          interpolatedEnd: false,
-        });
-      }
-      continue;
-    }
-
-    const tokens = seg.text.split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) continue;
-
-    // Weight interpolation by character length (+1.5 bias) instead of naive equal buckets
-    const weights = tokens.map((t) => Math.max(2, t.length) + 1.5);
-    const totalWeight = weights.reduce((a, b) => a + b, 0);
-    let acc = 0;
-
-    for (let j = 0; j < tokens.length; j++) {
-      const wStart = seg.startMs + (segDuration * acc) / totalWeight;
-      acc += weights[j]!;
-      const wEnd = seg.startMs + (segDuration * acc) / totalWeight;
-      words.push({
-        word: tokens[j]!,
-        startMs: wStart,
-        endMs: Math.max(wStart + 60, wEnd),
-        interpolatedStart: j > 0,
-        interpolatedEnd: j < tokens.length - 1,
-      });
+      appendSegmentWordOffsets(seg, segDuration, words);
+    } else {
+      appendInterpolatedSegmentWords(seg, segDuration, words);
     }
   }
+  return words;
+}
 
+function shouldBreakTimedWordBuffer(
+  bufLen: number,
+  current: TimedWordToken,
+  next: TimedWordToken | undefined,
+  hasPunctuation: boolean,
+): boolean {
+  if (!next) return true;
+  if (hasPunctuation) {
+    return (
+      isSentenceBoundaryToken(current.word, next.word) ||
+      bufLen >= 45 ||
+      (bufLen >= 30 && /[,;:—–]$/.test(current.word))
+    );
+  }
+  const gap = next.startMs - current.endMs;
+  return gap >= 800 || bufLen >= 16;
+}
+
+function buildTimedSentenceFromBuffer(buf: TimedWordToken[]): TimedSentence | null {
+  if (buf.length === 0) return null;
+  const text = buf.map((w) => w.word).join(' ').trim();
+  if (!text) return null;
+  const first = buf[0]!;
+  const last = buf[buf.length - 1]!;
+  const startMs = Math.max(0, Math.round(first.startMs));
+  return {
+    text,
+    startMs,
+    endMs: Math.max(startMs + 350, Math.round(last.endMs)),
+    interpolatedStart: first.interpolatedStart,
+    interpolatedEnd: last.interpolatedEnd,
+  };
+}
+
+function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
+  const words = extractTimedWordsFromSegments(segments);
   if (words.length === 0) return [];
 
   let enderCount = 0;
   for (let i = 0; i < words.length; i++) {
-    if (isSentenceBoundaryToken(words[i]!.word, words[i + 1]?.word)) {
-      enderCount++;
-    }
+    if (isSentenceBoundaryToken(words[i]!.word, words[i + 1]?.word)) enderCount++;
   }
   const hasPunctuation = enderCount >= Math.max(1, words.length / 60);
 
-  const GAP_THRESHOLD_MS = 800;
-  const UNPUNCTUATED_MAX_WORDS = 16;
-  const HARD_CAP_WORDS = 45;
-
   const sentences: TimedSentence[] = [];
-  let buf: typeof words = [];
-
-  const flush = () => {
-    if (buf.length === 0) return;
-    const text = buf.map((w) => w.word).join(' ').trim();
-    if (text) {
-      const first = buf[0]!;
-      const last = buf[buf.length - 1]!;
-      const startMs = Math.max(0, Math.round(first.startMs));
-      sentences.push({
-        text,
-        startMs,
-        endMs: Math.max(startMs + 350, Math.round(last.endMs)),
-        interpolatedStart: first.interpolatedStart,
-        interpolatedEnd: last.interpolatedEnd,
-      });
-    }
-    buf = [];
-  };
+  let buf: TimedWordToken[] = [];
 
   for (let i = 0; i < words.length; i++) {
     const w = words[i]!;
     const next = words[i + 1];
     buf.push(w);
-
-    let shouldBreak = false;
-    if (hasPunctuation) {
-      shouldBreak =
-        isSentenceBoundaryToken(w.word, next?.word) ||
-        buf.length >= HARD_CAP_WORDS ||
-        (buf.length >= 30 && /[,;:—–]$/.test(w.word));
-    } else {
-      const gap = next ? next.startMs - w.endMs : 0;
-      if (gap >= GAP_THRESHOLD_MS) shouldBreak = true;
-      if (buf.length >= UNPUNCTUATED_MAX_WORDS) shouldBreak = true;
+    if (shouldBreakTimedWordBuffer(buf.length, w, next, hasPunctuation)) {
+      const built = buildTimedSentenceFromBuffer(buf);
+      if (built) sentences.push(built);
+      buf = [];
     }
-
-    if (i === words.length - 1) shouldBreak = true;
-    if (shouldBreak) flush();
   }
 
   return sentences;

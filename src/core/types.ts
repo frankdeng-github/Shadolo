@@ -1,6 +1,71 @@
-export type TtsProviderId = 'web-speech' | 'google-cloud' | 'gemini' | 'openai-compat' | 'azure' | 'elevenlabs';
+export type TtsProviderId =
+  | 'web-speech'
+  | 'shadolo-cloud'
+  | 'google-cloud'
+  | 'gemini'
+  | 'openai-compat'
+  | 'azure'
+  | 'elevenlabs';
 
-export type AsrProviderId = 'browser' | 'openai-compat';
+export type AsrProviderId = 'browser' | 'shadolo-cloud' | 'openai-compat';
+
+export type CloudPlan = 'free' | 'trial' | 'pro_monthly' | 'pro_annual';
+
+export type CloudVoiceAccent = 'us' | 'uk' | 'zh';
+
+export type CloudVoiceTier = 'standard' | 'hd';
+
+export type PreferredLearningSource = 'youtube' | 'netflix' | 'article';
+
+export type SyncEntityType = 'saved_card' | 'mistake_word' | 'session' | 'settings_pref';
+
+export interface CloudUserProfile {
+  userId: string;
+  email: string;
+  onboardingCompleted: boolean;
+  preferredSource: PreferredLearningSource | string;
+}
+
+export interface EntitlementSnapshot {
+  userId: string;
+  plan: CloudPlan;
+  trialEligible: boolean;
+  trialStartedAt: string | null;
+  trialEndsAt: string | null;
+  proExpiresAt: string | null;
+  ttsCharsUsed: number;
+  ttsCharsLimit: number;
+  asrSecondsUsed: number;
+  asrSecondsLimit: number;
+  quotaPeriodStart: string;
+  updatedAt: string;
+}
+
+export interface CloudAuthState {
+  accessToken: string | null;
+  refreshToken: string | null;
+  profile: CloudUserProfile | null;
+  entitlement: EntitlementSnapshot | null;
+  installFingerprint: string;
+  lastSyncAtMs: number;
+  onboardingDismissed: boolean;
+}
+
+export interface CloudSyncRecord {
+  entityType: SyncEntityType;
+  entityId: string;
+  payload: Record<string, unknown>;
+  updatedAtMs: number;
+  deletedAtMs: number | null;
+}
+
+export interface SyncTombstoneEntry {
+  /** Composite key: `${entityType}:${entityId}` */
+  key: string;
+  entityType: SyncEntityType;
+  entityId: string;
+  deletedAtMs: number;
+}
 
 export type ShadowMode = 'listen-repeat' | 'sync-shadow';
 
@@ -149,6 +214,12 @@ export interface SessionProgressRecord {
   currentIndex: number;
   totalUnits: number;
   scoresByIndex: Record<number, number>;
+  /** Exact media timestamp (ms) of currentIndex for deep-link video resume */
+  currentTimeMs?: number;
+  /** Text preview of the active sentence where the user stopped */
+  currentSentencePreview?: string;
+  /** Optional cached sentence list for instant offline/cross-device resume of articles & scratchpad */
+  cachedTexts?: string[];
   updatedAt: number;
 }
 
@@ -237,6 +308,9 @@ export interface UserSettings {
     voiceId: string;
     modelId: string;
   };
+  cloudVoiceAccent: CloudVoiceAccent;
+  cloudVoiceTier: CloudVoiceTier;
+  preferredSource: PreferredLearningSource;
   ttsCacheMaxMb: number;
 }
 
@@ -291,6 +365,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
     voiceId: 'EXAVITQu4vr4xnSDxMaL',
     modelId: 'eleven_multilingual_v2',
   },
+  cloudVoiceAccent: 'us',
+  cloudVoiceTier: 'standard',
+  preferredSource: 'youtube',
   ttsCacheMaxMb: 100,
 };
 

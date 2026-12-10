@@ -1,11 +1,7 @@
 import type { TimedSegment } from './types';
 
-export const YT_TIMESTAMP_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
+const YT_TIMESTAMP_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
 
-/**
- * Strips leading screen-reader duration labels across English, Chinese, Japanese, and Korean
- * YouTube UI locales (e.g. "11 seconds", "1 minute, 5 seconds", "11 秒", "17 秒钟", "1 分钟 5 秒钟", "11秒").
- */
 const MULTILINGUAL_DURATION_RE =
   /^\s*(?:\d+\s*(?:hours?|minutes?|seconds?|小时|小時|分钟|分鐘|分|秒钟|秒鐘|秒|時間|시간|분|초)[\s,，、]*)+/i;
 
@@ -22,6 +18,27 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
   'ytd-merch-shelf-renderer',
   'ytd-comments',
 ].join(',');
+
+const SKIPPED_WALK_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG']);
+
+const TARGETED_TRANSCRIPT_SELECTORS = [
+  '[target-id="PAmodern_transcript_view"]',
+  '[target-id="engagement-panel-timeline-view-consolidated"]',
+  '[target-id*="transcript"]',
+  'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]',
+  'ytd-transcript-renderer',
+  'ytd-transcript-search-panel-renderer',
+  'ytd-engagement-panel-section-list-renderer',
+  'ytd-watch-flexy #panels',
+  '#panels',
+  '#secondary-inner',
+] as const;
+
+const BROAD_SELECTORS = new Set<string>([
+  '#secondary-inner',
+  '#panels',
+  'ytd-watch-flexy #panels',
+]);
 
 export function parseYoutubeTimestampMs(ts: string): number {
   const parts = ts.replace(/\s+/g, '').split(':').map(Number);
@@ -54,10 +71,7 @@ function getParentElementAcrossShadow(node: Node): Element | null {
 function isHiddenElement(el: Element): boolean {
   const htmlEl = el as HTMLElement;
   if (htmlEl.hidden) return true;
-  // NOTE: Do NOT treat aria-hidden="true" as hidden! YouTube 2026 places aria-hidden="true"
-  // on visible timestamp badges ("0:11") so screen readers only read the parent aria-label.
-  const visAttr = htmlEl.getAttribute('visibility');
-  if (visAttr === 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN') return true;
+  if (htmlEl.getAttribute('visibility') === 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN') return true;
   if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
     const style = window.getComputedStyle(htmlEl);
     if (style.display === 'none' || style.visibility === 'hidden') return true;
@@ -78,9 +92,7 @@ function hasHiddenAncestor(el: Element, stopAt: Element): boolean {
 function isInsideExcludedArea(el: Element): boolean {
   let cur: Element | null = el;
   while (cur) {
-    if (typeof cur.matches === 'function' && cur.matches(EXCLUDED_ANCESTOR_SELECTOR)) {
-      return true;
-    }
+    if (typeof cur.matches === 'function' && cur.matches(EXCLUDED_ANCESTOR_SELECTOR)) return true;
     cur = getParentElementAcrossShadow(cur);
   }
   return false;
@@ -91,11 +103,23 @@ interface TimestampHit {
   tsText: string;
 }
 
-/**
- * Walk a subtree (piercing open Shadow DOMs) and find all visible timestamp leaf elements.
- * Uses Text nodes so elements like `<div>0:11<span class="sr-only"> 11 秒</span></div>`
- * are matched even when `el.textContent` includes screen-reader duration text.
- */
+function recordTimestampTextNode(
+  node: Node,
+  container: Element,
+  excludeNonTranscriptAreas: boolean,
+  seenElements: Set<Element>,
+  hits: TimestampHit[],
+): void {
+  const trimmed = node.nodeValue?.trim() ?? '';
+  if (!trimmed || trimmed.length > 10 || !YT_TIMESTAMP_RE.test(trimmed)) return;
+  const parentEl = getParentElementAcrossShadow(node);
+  if (!parentEl || seenElements.has(parentEl)) return;
+  if (excludeNonTranscriptAreas && isInsideExcludedArea(parentEl)) return;
+  if (hasHiddenAncestor(parentEl, container)) return;
+  seenElements.add(parentEl);
+  hits.push({ el: parentEl, tsText: trimmed });
+}
+
 function collectTimestampHits(
   container: Element,
   excludeNonTranscriptAreas: boolean,
@@ -103,39 +127,26 @@ function collectTimestampHits(
   const hits: TimestampHit[] = [];
   const seenElements = new Set<Element>();
 
-  const walk = (node: Node) => {
-    if (node.nodeType === 1) {
-      const el = node as Element;
-      const tag = el.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG') return;
-      if (isHiddenElement(el)) return;
-      if (excludeNonTranscriptAreas && typeof el.matches === 'function' && el.matches(EXCLUDED_ANCESTOR_SELECTOR)) {
-        return;
-      }
+  const walkChildren = (parent: Node) => {
+    for (let child = parent.firstChild; child; child = child.nextSibling) {
+      walk(child);
+    }
+  };
 
-      // Pierce open Shadow DOM (used by newer YouTube Lit/Polymer transcript components)
-      const sr = (el as HTMLElement).shadowRoot;
-      if (sr) {
-        for (let child = sr.firstChild; child; child = child.nextSibling) {
-          walk(child);
-        }
-      }
-      for (let child = el.firstChild; child; child = child.nextSibling) {
-        walk(child);
-      }
+  const walk = (node: Node) => {
+    if (node.nodeType === 3) {
+      recordTimestampTextNode(node, container, excludeNonTranscriptAreas, seenElements, hits);
       return;
     }
-
-    if (node.nodeType === 3) {
-      const trimmed = node.nodeValue?.trim() ?? '';
-      if (!trimmed || trimmed.length > 10 || !YT_TIMESTAMP_RE.test(trimmed)) return;
-      const parentEl = getParentElementAcrossShadow(node);
-      if (!parentEl || seenElements.has(parentEl)) return;
-      if (excludeNonTranscriptAreas && isInsideExcludedArea(parentEl)) return;
-      if (hasHiddenAncestor(parentEl, container)) return;
-      seenElements.add(parentEl);
-      hits.push({ el: parentEl, tsText: trimmed });
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    if (SKIPPED_WALK_TAGS.has(el.tagName) || isHiddenElement(el)) return;
+    if (excludeNonTranscriptAreas && typeof el.matches === 'function' && el.matches(EXCLUDED_ANCESTOR_SELECTOR)) {
+      return;
     }
+    const sr = (el as HTMLElement).shadowRoot;
+    if (sr) walkChildren(sr);
+    walkChildren(el);
   };
 
   walk(container);
@@ -146,19 +157,14 @@ function getCombinedText(node: Node): string {
   if (node.nodeType === 3) return node.nodeValue ?? '';
   if (node.nodeType !== 1) return '';
   const el = node as Element;
-  const tag = el.tagName;
-  if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return '';
+  if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'NOSCRIPT') return '';
   if (isHiddenElement(el)) return '';
   let out = '';
   const sr = (el as HTMLElement).shadowRoot;
   if (sr) {
-    for (let c = sr.firstChild; c; c = c.nextSibling) {
-      out += getCombinedText(c);
-    }
+    for (let c = sr.firstChild; c; c = c.nextSibling) out += getCombinedText(c);
   }
-  for (let c = el.firstChild; c; c = c.nextSibling) {
-    out += getCombinedText(c);
-  }
+  for (let c = el.firstChild; c; c = c.nextSibling) out += getCombinedText(c);
   return out;
 }
 
@@ -166,17 +172,11 @@ function isMonotonicTranscript(segments: TimedSegment[]): boolean {
   if (segments.length < 2) return segments.length === 1;
   let nonDecreasing = 0;
   for (let i = 1; i < segments.length; i++) {
-    if (segments[i]!.startMs >= segments[i - 1]!.startMs) {
-      nonDecreasing++;
-    }
+    if (segments[i]!.startMs >= segments[i - 1]!.startMs) nonDecreasing++;
   }
   return nonDecreasing / (segments.length - 1) >= 0.75;
 }
 
-/**
- * Parse rendered transcript text (`innerText` or newline-separated `textContent`) as a
- * layout-engine-backed fallback that ignores CSS/custom-element/Shadow-DOM quirks.
- */
 export function parseTranscriptPlainText(rawText: string): TimedSegment[] {
   const lines = rawText
     .split(/\r?\n/)
@@ -190,81 +190,49 @@ export function parseTranscriptPlainText(rawText: string): TimedSegment[] {
   const flush = () => {
     if (currentStartMs === null) return;
     const text = cleanRowText(currentLines.join(' '));
-    if (text) {
-      segments.push({ text, startMs: currentStartMs, durationMs: 0 });
-    }
+    if (text) segments.push({ text, startMs: currentStartMs, durationMs: 0 });
     currentStartMs = null;
     currentLines = [];
   };
 
   for (const line of lines) {
-    // Match either standalone timestamp ("0:11") or inline ("0:11 What's up, sunshine?")
     const m = line.match(/^(\d{1,2}:\d{2}(?::\d{2})?)(?:\s+(.*))?$/);
     if (m?.[1]) {
       flush();
       currentStartMs = parseYoutubeTimestampMs(m[1]);
-      if (m[2]?.trim()) {
-        currentLines.push(m[2].trim());
-      }
+      if (m[2]?.trim()) currentLines.push(m[2].trim());
       continue;
     }
-
-    if (currentStartMs === null) continue;
-
-    // Skip standalone screen-reader duration lines like "11 秒" or "11 seconds"
-    if (cleanRowText(line) === '') continue;
-
-    // Skip chapter headings inserted between transcript blocks (e.g. "第 2 章：...", "Chapter 2: ...")
+    if (currentStartMs === null || cleanRowText(line) === '') continue;
     if (/^(?:第\s*\d+\s*章|chapter\s*\d+)/i.test(line)) {
       flush();
       continue;
     }
-
     currentLines.push(line);
   }
 
   flush();
-
-  if (segments.length < 2 || !isMonotonicTranscript(segments)) {
-    return [];
-  }
+  if (segments.length < 2 || !isMonotonicTranscript(segments)) return [];
   return fillSegmentDurations(segments);
 }
 
-/**
- * Extract transcript segments from any YouTube transcript container in strict O(N) time,
- * independent of YouTube's custom element names, CSS classes, or Shadow DOM encapsulation
- * (works on legacy `ytd-transcript-segment-renderer` and 2026 `PAmodern_transcript_view` / `转写文稿`).
- */
-export function scrapeTranscriptFromContainer(
-  container: Element,
-  options?: { excludeNonTranscriptAreas?: boolean; requireMonotonic?: boolean },
-): TimedSegment[] {
-  const excludeAreas = options?.excludeNonTranscriptAreas ?? false;
-
-  // Fast path: legacy renderer when present
+function scrapeLegacyTranscriptRows(container: Element): TimedSegment[] {
   const legacyRows = container.querySelectorAll('ytd-transcript-segment-renderer');
-  if (legacyRows.length > 0) {
-    const segs: TimedSegment[] = [];
-    for (const row of legacyRows) {
-      const tsEl = row.querySelector('.segment-timestamp, .segment-start-offset, [class*="timestamp"]');
-      const tsTok = tsEl?.textContent?.trim().split(/\s+/)[0] ?? '';
-      if (!YT_TIMESTAMP_RE.test(tsTok)) continue;
-      const textEl = row.querySelector('.segment-text');
-      const rawText = textEl?.textContent ?? row.textContent?.replace(tsEl?.textContent ?? '', ' ') ?? '';
-      const text = cleanRowText(rawText);
-      if (text) {
-        segs.push({ text, startMs: parseYoutubeTimestampMs(tsTok), durationMs: 0 });
-      }
-    }
-    if (segs.length > 0) return fillSegmentDurations(segs);
+  if (legacyRows.length === 0) return [];
+  const segs: TimedSegment[] = [];
+  for (const row of legacyRows) {
+    const tsEl = row.querySelector('.segment-timestamp, .segment-start-offset, [class*="timestamp"]');
+    const tsTok = tsEl?.textContent?.trim().split(/\s+/)[0] ?? '';
+    if (!YT_TIMESTAMP_RE.test(tsTok)) continue;
+    const textEl = row.querySelector('.segment-text');
+    const rawText = textEl?.textContent ?? row.textContent?.replace(tsEl?.textContent ?? '', ' ') ?? '';
+    const text = cleanRowText(rawText);
+    if (text) segs.push({ text, startMs: parseYoutubeTimestampMs(tsTok), durationMs: 0 });
   }
+  return segs.length > 0 ? fillSegmentDurations(segs) : [];
+}
 
-  // General 2026 class-name-independent O(N) pass (pierces open Shadow DOM + handles Text nodes)
-  const hits = collectTimestampHits(container, excludeAreas);
-  if (hits.length === 0) return [];
-
-  // Count timestamp hits per ancestor in ONE bottom-up pass -> O(N * depth), never O(N^2)
+function countTimestampHitsPerAncestor(hits: TimestampHit[], container: Element): Map<Element, number> {
   const hitCount = new Map<Element, number>();
   for (const hit of hits) {
     let cur: Element | null = hit.el;
@@ -273,46 +241,57 @@ export function scrapeTranscriptFromContainer(
       cur = getParentElementAcrossShadow(cur);
     }
   }
+  return hitCount;
+}
 
-  // Climb from each timestamp leaf to the highest ancestor holding exactly 1 timestamp -> that's the row
+function resolveSegmentFromHit(
+  hit: TimestampHit,
+  container: Element,
+  hitCount: Map<Element, number>,
+  seenRows: Set<Element>,
+): TimedSegment | null {
+  let row: Element = hit.el;
+  let parent = getParentElementAcrossShadow(row);
+  while (parent && parent !== container && hitCount.get(parent) === 1) {
+    row = parent;
+    parent = getParentElementAcrossShadow(row);
+  }
+  if (seenRows.has(row)) return null;
+  seenRows.add(row);
+
+  let tsWrap: Element = hit.el;
+  let p = getParentElementAcrossShadow(hit.el);
+  while (p && p !== row && getCombinedText(p).trim().length <= 32) {
+    tsWrap = p;
+    p = getParentElementAcrossShadow(p);
+  }
+
+  const wrapText = getCombinedText(tsWrap) || hit.tsText;
+  const text = cleanRowText(getCombinedText(row).replace(wrapText, ' '));
+  if (!text) return null;
+  return { text, startMs: parseYoutubeTimestampMs(hit.tsText), durationMs: 0 };
+}
+
+export function scrapeTranscriptFromContainer(
+  container: Element,
+  options?: { excludeNonTranscriptAreas?: boolean; requireMonotonic?: boolean },
+): TimedSegment[] {
+  const legacySegs = scrapeLegacyTranscriptRows(container);
+  if (legacySegs.length > 0) return legacySegs;
+
+  const hits = collectTimestampHits(container, options?.excludeNonTranscriptAreas ?? false);
+  if (hits.length === 0) return [];
+
+  const hitCount = countTimestampHitsPerAncestor(hits, container);
   const seenRows = new Set<Element>();
   const rawOrderSegments: TimedSegment[] = [];
 
   for (const hit of hits) {
-    let row: Element = hit.el;
-    let parent = getParentElementAcrossShadow(row);
-    while (parent && parent !== container && hitCount.get(parent) === 1) {
-      row = parent;
-      parent = getParentElementAcrossShadow(row);
-    }
-    if (seenRows.has(row)) continue;
-    seenRows.add(row);
-
-    // Strip the short timestamp+a11y wrapper (e.g., "0:11 11 秒" / "0:11 11 seconds") without swallowing the caption
-    let tsWrap: Element = hit.el;
-    let p = getParentElementAcrossShadow(hit.el);
-    while (p && p !== row && (getCombinedText(p).trim().length <= 32)) {
-      tsWrap = p;
-      p = getParentElementAcrossShadow(p);
-    }
-
-    const rowFull = getCombinedText(row);
-    const wrapText = getCombinedText(tsWrap) || hit.tsText;
-    const stripped = rowFull.replace(wrapText, ' ');
-    const text = cleanRowText(stripped);
-    if (text) {
-      rawOrderSegments.push({
-        text,
-        startMs: parseYoutubeTimestampMs(hit.tsText),
-        durationMs: 0,
-      });
-    }
+    const seg = resolveSegmentFromHit(hit, container, hitCount, seenRows);
+    if (seg) rawOrderSegments.push(seg);
   }
 
-  if (options?.requireMonotonic && !isMonotonicTranscript(rawOrderSegments)) {
-    return [];
-  }
-
+  if (options?.requireMonotonic && !isMonotonicTranscript(rawOrderSegments)) return [];
   rawOrderSegments.sort((a, b) => a.startMs - b.startMs);
   return fillSegmentDurations(rawOrderSegments);
 }
@@ -325,102 +304,72 @@ export interface YoutubeScrapeDiagnostic {
   bodyTimestampHits: number;
 }
 
-/**
- * Scan YouTube engagement panels / modern transcript views (`PAmodern_transcript_view`,
- * `engagement-panel-timeline-view-consolidated`, legacy panels, and guarded document fallback).
- */
-export function scrapeYoutubeTranscriptDocumentWithDiag(doc: Document): YoutubeScrapeDiagnostic {
-  const targetedSelectors = [
-    '[target-id="PAmodern_transcript_view"]',
-    '[target-id="engagement-panel-timeline-view-consolidated"]',
-    '[target-id*="transcript"]',
-    'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]',
-    'ytd-transcript-renderer',
-    'ytd-transcript-search-panel-renderer',
-    'ytd-engagement-panel-section-list-renderer',
-    'ytd-watch-flexy #panels',
-    '#panels',
-    '#secondary-inner',
-  ];
+function tryScrapeCandidateContainer(
+  container: Element,
+  selector: string,
+): { segments: TimedSegment[]; source: string } | null {
+  const isBroad = BROAD_SELECTORS.has(selector);
+  const segs = scrapeTranscriptFromContainer(container, {
+    excludeNonTranscriptAreas: isBroad,
+    requireMonotonic: isBroad,
+  });
+  if (segs.length >= 2) return { segments: segs, source: selector };
 
+  if (isBroad) return null;
+  const htmlContainer = container as HTMLElement;
+  const rendered = htmlContainer.innerText || htmlContainer.textContent || '';
+  if (rendered.length <= 20) return null;
+  const textSegs = parseTranscriptPlainText(rendered);
+  return textSegs.length >= 2 ? { segments: textSegs, source: `${selector}:innerText` } : null;
+}
+
+export function scrapeYoutubeTranscriptDocumentWithDiag(doc: Document): YoutubeScrapeDiagnostic {
   const allPanels = Array.from(doc.querySelectorAll('ytd-engagement-panel-section-list-renderer'));
   const targetIds = allPanels
     .map((p) => `${p.getAttribute('target-id') || '?'}:${p.getAttribute('visibility') || '?'}`)
     .slice(0, 8);
 
   const visited = new Set<Element>();
-  for (const sel of targetedSelectors) {
-    const nodes = doc.querySelectorAll(sel);
-    for (const container of nodes) {
-      if (visited.has(container)) continue;
+  for (const sel of TARGETED_TRANSCRIPT_SELECTORS) {
+    for (const container of doc.querySelectorAll(sel)) {
+      if (visited.has(container) || isHiddenElement(container)) continue;
       visited.add(container);
-      if (isHiddenElement(container)) continue;
-      const isBroad = sel === '#secondary-inner' || sel === '#panels' || sel === 'ytd-watch-flexy #panels';
-      const segs = scrapeTranscriptFromContainer(container, {
-        excludeNonTranscriptAreas: isBroad,
-        requireMonotonic: isBroad,
-      });
-      if (segs.length >= 2) {
+      const hit = tryScrapeCandidateContainer(container, sel);
+      if (hit) {
         return {
-          segments: segs,
-          source: sel,
+          segments: hit.segments,
+          source: hit.source,
           panelCount: allPanels.length,
           targetIds,
-          bodyTimestampHits: segs.length,
+          bodyTimestampHits: hit.segments.length,
         };
       }
-
-      // Layout-engine innerText fallback on targeted engagement panels (immune to closed/complex markup)
-      if (!isBroad) {
-        const htmlContainer = container as HTMLElement;
-        const rendered = htmlContainer.innerText || htmlContainer.textContent || '';
-        if (rendered.length > 20) {
-          const textSegs = parseTranscriptPlainText(rendered);
-          if (textSegs.length >= 2) {
-            return {
-              segments: textSegs,
-              source: `${sel}:innerText`,
-              panelCount: allPanels.length,
-              targetIds,
-              bodyTimestampHits: textSegs.length,
-            };
-          }
-        }
-      }
     }
   }
 
-  // Final guarded fallback: scan document.body excluding video player, related videos, and comments
-  if (doc.body) {
-    const bodySegs = scrapeTranscriptFromContainer(doc.body, {
-      excludeNonTranscriptAreas: true,
-      requireMonotonic: true,
-    });
-    if (bodySegs.length >= 3) {
-      return {
-        segments: bodySegs,
-        source: 'document.body',
-        panelCount: allPanels.length,
-        targetIds,
-        bodyTimestampHits: bodySegs.length,
-      };
-    }
-    const rawHits = collectTimestampHits(doc.body, true).length;
+  if (!doc.body) {
+    return { segments: [], source: 'none', panelCount: allPanels.length, targetIds, bodyTimestampHits: 0 };
+  }
+
+  const bodySegs = scrapeTranscriptFromContainer(doc.body, {
+    excludeNonTranscriptAreas: true,
+    requireMonotonic: true,
+  });
+  if (bodySegs.length >= 3) {
     return {
-      segments: [],
-      source: 'none',
+      segments: bodySegs,
+      source: 'document.body',
       panelCount: allPanels.length,
       targetIds,
-      bodyTimestampHits: rawHits,
+      bodyTimestampHits: bodySegs.length,
     };
   }
-
   return {
     segments: [],
     source: 'none',
     panelCount: allPanels.length,
     targetIds,
-    bodyTimestampHits: 0,
+    bodyTimestampHits: collectTimestampHits(doc.body, true).length,
   };
 }
 
@@ -431,9 +380,7 @@ export function scrapeYoutubeTranscriptDocument(doc: Document): TimedSegment[] {
 function fillSegmentDurations(segments: TimedSegment[]): TimedSegment[] {
   for (let i = 0; i < segments.length; i++) {
     const next = segments[i + 1];
-    segments[i]!.durationMs = next
-      ? Math.max(400, next.startMs - segments[i]!.startMs)
-      : 4500;
+    segments[i]!.durationMs = next ? Math.max(400, next.startMs - segments[i]!.startMs) : 4500;
   }
   return segments;
 }

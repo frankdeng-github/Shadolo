@@ -7,11 +7,6 @@ import type {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REVIEW_INTERVAL_DAYS = [1, 3, 7, 14] as const;
 
-/**
- * High-frequency function words frequently reduced/swallowed by ASR in fast connected speech.
- * Filtered out during automatic capture to keep the mistake notebook high-signal;
- * manual user clicks always bypass this filter.
- */
 const EN_STOPWORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'if', 'so', 'as', 'at', 'by', 'for', 'in', 'of', 'on', 'to', 'up',
   'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being',
@@ -37,7 +32,7 @@ export function normalizeMistakeWord(raw: string): string {
     .trim();
 }
 
-export function getMistakeLangGroup(lang: string): string {
+function getMistakeLangGroup(lang: string): string {
   return (lang || 'en').toLowerCase().split('-')[0] || 'en';
 }
 
@@ -48,14 +43,11 @@ export function buildMistakeId(rawWord: string, lang: string): string {
 
 export function isStopwordForAutoCapture(rawWord: string, lang: string): boolean {
   const word = normalizeMistakeWord(rawWord);
-  if (!word) return true;
-  // Pure digits (e.g. "10", "2026")
-  if (/^\d+$/.test(word)) return true;
+  if (!word || /^\d+$/.test(word)) return true;
 
   const group = getMistakeLangGroup(lang);
   if (group === 'en') {
-    if (word.length <= 1) return true;
-    return EN_STOPWORDS.has(word);
+    return word.length <= 1 || EN_STOPWORDS.has(word);
   }
   if (group === 'zh' || group === 'ja' || group === 'yue') {
     return CJK_STOPWORDS.has(word);
@@ -80,6 +72,85 @@ export interface ScoreMistakeResult {
   graduatedWords: string[];
 }
 
+interface WordAttemptOutcome {
+  word: string;
+  status: 'correct' | 'close' | 'missed';
+  matchedSpoken?: string;
+}
+
+function collectWordOutcomes(score: ScoreResult, lang: string): Map<string, WordAttemptOutcome> {
+  const perWordOutcome = new Map<string, WordAttemptOutcome>();
+  for (const item of score.words) {
+    const norm = normalizeMistakeWord(item.word);
+    if (!norm) continue;
+    const id = buildMistakeId(norm, lang);
+    const prev = perWordOutcome.get(id);
+    if (!prev || (item.status !== 'correct' && prev.status === 'correct')) {
+      perWordOutcome.set(id, { word: norm, status: item.status, matchedSpoken: item.matchedSpoken });
+    }
+  }
+  return perWordOutcome;
+}
+
+function applyCorrectOutcome(
+  existing: MistakeWordEntry | undefined,
+  now: number,
+  upserts: MistakeWordEntry[],
+  graduatedWords: string[],
+): void {
+  if (!existing || (existing.status !== 'active' && existing.status !== 'pending')) return;
+  const nextStreak = existing.correctStreak + 1;
+  if (existing.status === 'active' && nextStreak >= 2) {
+    const nextStage = Math.min(REVIEW_INTERVAL_DAYS.length - 1, existing.reviewStage + 1);
+    const intervalDays = REVIEW_INTERVAL_DAYS[nextStage] ?? 7;
+    upserts.push({
+      ...existing,
+      status: 'mastered',
+      correctStreak: nextStreak,
+      reviewStage: nextStage,
+      nextReviewAt: now + intervalDays * DAY_MS,
+      updatedAt: now,
+    });
+    graduatedWords.push(existing.word);
+    return;
+  }
+  upserts.push({ ...existing, correctStreak: nextStreak, updatedAt: now });
+}
+
+function buildMissedMistakeEntry(
+  id: string,
+  outcome: WordAttemptOutcome,
+  existing: MistakeWordEntry | undefined,
+  input: ScoreMistakeInput,
+  now: number,
+): MistakeWordEntry {
+  const nextMissCount = (existing?.missCount ?? 0) + 1;
+  const promoteActive =
+    existing?.source === 'manual' ||
+    existing?.status === 'active' ||
+    existing?.status === 'mastered' ||
+    input.mode === 'auto-1' ||
+    nextMissCount >= 2;
+
+  return {
+    id,
+    word: outcome.word,
+    lang: existing?.lang || input.lang,
+    status: promoteActive ? 'active' : 'pending',
+    source: existing?.source ?? 'auto',
+    missCount: nextMissCount,
+    correctStreak: 0,
+    lastSpoken: outcome.matchedSpoken || existing?.lastSpoken,
+    contextSentence: input.contextSentence || existing?.contextSentence || '',
+    sourceTitle: input.sourceTitle || existing?.sourceTitle || '',
+    sourceUrl: input.sourceUrl || existing?.sourceUrl || '',
+    nextReviewAt: now,
+    reviewStage: Math.max(0, (existing?.reviewStage ?? 1) - 1),
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+}
+
 /**
  * Pure reducer that processes a finished shadowing score:
  * 1. Graduates active tracked words after 2 consecutive correct reads (even in manual mode).
@@ -87,128 +158,37 @@ export interface ScoreMistakeResult {
  * 3. Respects 'ignored' words permanently and applies Ebbinghaus 1d -> 3d -> 7d -> 14d review intervals.
  */
 export function computeScoreMistakeUpdates(input: ScoreMistakeInput): ScoreMistakeResult {
-  const {
-    score,
-    existingMap,
-    contextSentence,
-    sourceTitle,
-    sourceUrl,
-    lang,
-    mode,
-    now = Date.now(),
-  } = input;
-
-  if (score.totalCount === 0 || !score.spokenText.trim()) {
+  const now = input.now ?? Date.now();
+  if (input.score.totalCount === 0 || !input.score.spokenText.trim()) {
     return { upserts: [], autoCapturedWords: [], graduatedWords: [] };
   }
 
-  // Deduplicate per-sentence occurrences: if a word appeared twice and failed once, treat as missed/close
-  const perWordOutcome = new Map<
-    string,
-    { word: string; status: 'correct' | 'close' | 'missed'; matchedSpoken?: string }
-  >();
-
-  for (const item of score.words) {
-    const norm = normalizeMistakeWord(item.word);
-    if (!norm) continue;
-    const id = buildMistakeId(norm, lang);
-    const prev = perWordOutcome.get(id);
-    if (!prev) {
-      perWordOutcome.set(id, {
-        word: norm,
-        status: item.status,
-        matchedSpoken: item.matchedSpoken,
-      });
-    } else if (item.status !== 'correct' && prev.status === 'correct') {
-      perWordOutcome.set(id, {
-        word: norm,
-        status: item.status,
-        matchedSpoken: item.matchedSpoken,
-      });
-    }
-  }
-
-  const allowAutoCapture = mode !== 'manual' && score.score >= 25;
+  const perWordOutcome = collectWordOutcomes(input.score, input.lang);
+  const allowAutoCapture = input.mode !== 'manual' && input.score.score >= 25;
   const upserts: MistakeWordEntry[] = [];
   const autoCapturedWords: string[] = [];
   const graduatedWords: string[] = [];
 
   for (const [id, outcome] of perWordOutcome) {
-    const existing = existingMap.get(id);
-    if (existing?.status === 'ignored') {
-      continue;
-    }
+    const existing = input.existingMap.get(id);
+    if (existing?.status === 'ignored') continue;
 
     if (outcome.status === 'correct') {
-      if (existing && (existing.status === 'active' || existing.status === 'pending')) {
-        const nextStreak = existing.correctStreak + 1;
-        if (existing.status === 'active' && nextStreak >= 2) {
-          const nextStage = Math.min(REVIEW_INTERVAL_DAYS.length - 1, existing.reviewStage + 1);
-          const intervalDays = REVIEW_INTERVAL_DAYS[nextStage] ?? 7;
-          upserts.push({
-            ...existing,
-            status: 'mastered',
-            correctStreak: nextStreak,
-            reviewStage: nextStage,
-            nextReviewAt: now + intervalDays * DAY_MS,
-            updatedAt: now,
-          });
-          graduatedWords.push(existing.word);
-        } else {
-          upserts.push({
-            ...existing,
-            correctStreak: nextStreak,
-            updatedAt: now,
-          });
-        }
-      }
+      applyCorrectOutcome(existing, now, upserts, graduatedWords);
       continue;
     }
 
-    // Missed or Close word
     if (!allowAutoCapture) continue;
-    if (!existing && isStopwordForAutoCapture(outcome.word, lang)) continue;
+    if (!existing && isStopwordForAutoCapture(outcome.word, input.lang)) continue;
 
-    const nextMissCount = (existing?.missCount ?? 0) + 1;
-    const nextStatus =
-      existing?.source === 'manual' ||
-      existing?.status === 'active' ||
-      existing?.status === 'mastered' ||
-      mode === 'auto-1' ||
-      nextMissCount >= 2
-        ? 'active'
-        : 'pending';
-
-    const entry: MistakeWordEntry = {
-      id,
-      word: outcome.word,
-      lang: existing?.lang || lang,
-      status: nextStatus,
-      source: existing?.source ?? 'auto',
-      missCount: nextMissCount,
-      correctStreak: 0,
-      lastSpoken: outcome.matchedSpoken || existing?.lastSpoken,
-      contextSentence: contextSentence || existing?.contextSentence || '',
-      sourceTitle: sourceTitle || existing?.sourceTitle || '',
-      sourceUrl: sourceUrl || existing?.sourceUrl || '',
-      nextReviewAt: now,
-      reviewStage: Math.max(0, (existing?.reviewStage ?? 1) - 1),
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
-
+    const entry = buildMissedMistakeEntry(id, outcome, existing, input, now);
     upserts.push(entry);
-    if (nextStatus === 'active') {
-      autoCapturedWords.push(entry.word);
-    }
+    if (entry.status === 'active') autoCapturedWords.push(entry.word);
   }
 
   return { upserts, autoCapturedWords, graduatedWords };
 }
 
-/**
- * Create or promote a manually pinned mistake word (bypasses stopword filter & un-ignores if previously ignored).
- */
 export function buildManualMistakeEntry(params: {
   word: string;
   lang: string;
@@ -243,9 +223,6 @@ export function buildManualMistakeEntry(params: {
   };
 }
 
-/**
- * Prioritize recurring active mistakes (>= 2 misses) and due reviews first.
- */
 export function sortMistakeWordsForReview(
   entries: MistakeWordEntry[],
   now = Date.now(),
@@ -259,9 +236,6 @@ export function sortMistakeWordsForReview(
   });
 }
 
-/**
- * Export mistake words as Anki-friendly TSV (`Word\tContext\tLastSpoken\tMissCount\tSource`).
- */
 export function formatMistakesAsTsv(entries: MistakeWordEntry[]): string {
   const sanitize = (s: string) => s.replace(/[\t\r\n]+/g, ' ').trim();
   const lines = ['Word\tContext Sentence\tCommon Misread\tMiss Count\tSource'];

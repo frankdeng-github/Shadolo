@@ -1,0 +1,27 @@
+name = "shadolo-api"
+main = "src/worker.ts"
+compatibility_date = "2025-02-14"
+
+# Bind custom domain in Cloudflare Dashboard (recommended: api.shadolo.com)
+# routes = [
+#   { pattern = "api.shadolo.com/*", custom_domain = true }
+# ]
+
+# Shared cross-user TTS MP3 cache (zero egress cost on R2)
+[[r2_buckets]]
+binding = "TTS_CACHE"
+bucket_name = "shadolo-tts-cache"
+
+# Daily Day-5 trial reminder cron (01:00 UTC = 09:00 Beijing Time)
+[triggers]
+crons = ["0 1 * * *"]
+
+[vars]
+APP_ENV = "production"
+TRIAL_DAYS = "7"
+TRIAL_TTS_CHARS_LIMIT = "20000"
+TRIAL_ASR_SECONDS_LIMIT = "3600"
+PRO_TTS_CHARS_LIMIT = "200000"
+PRO_ASR_SECONDS_LIMIT = "36000"
+EMAIL_FROM = "Shadolo <noreply@mail.shadolo.com>"
+ALLOWED_ORIGINS = "chrome-extension://*,http://localhost:3000,http://localhost:5173"
