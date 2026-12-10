@@ -2,7 +2,12 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type UserSettings } from '../src/core/types';
 import { createShadoloDb, evictTtsCacheLru, putCachedTts } from '../src/storage/db';
-import { synthesizeSentenceAudio } from '../src/tts/providers';
+import {
+  resolveGeminiTtsEndpoint,
+  resolveGoogleCloudVoiceForLang,
+  synthesizeSentenceAudio,
+  wrapPcm16ToWavBlob,
+} from '../src/tts/providers';
 
 const createdDbs: Array<ReturnType<typeof createShadoloDb>> = [];
 
@@ -152,5 +157,124 @@ describe('Layered TTS Engine & IndexedDB Cache', () => {
     expect(evicted).toBe(1);
     expect(await testDb.ttsCache.get('k1')).toBeUndefined();
     expect(await testDb.ttsCache.get('k2')).toBeDefined();
+  });
+
+  it('auto-routes Gemini Vertex Express (AQ.) vs AI Studio (AIza) keys and wraps 24kHz PCM into RIFF/WAVE', async () => {
+    expect(resolveGeminiTtsEndpoint('AQ.dummy-vertex-key', 'gemini-2.5-flash-tts')).toContain(
+      'https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-2.5-flash-tts:generateContent',
+    );
+    expect(resolveGeminiTtsEndpoint('AIzaDummyStudioKey', 'gemini-2.5-flash-preview-tts')).toContain(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent',
+    );
+
+    const wav = wrapPcm16ToWavBlob(new Uint8Array(480), 24000, 1);
+    expect(wav.type).toBe('audio/wav');
+    expect(wav.size).toBe(44 + 480);
+    const header = new Uint8Array(await wav.arrayBuffer()).slice(0, 12);
+    expect(String.fromCharCode(...header.slice(0, 4))).toBe('RIFF');
+    expect(String.fromCharCode(...header.slice(8, 12))).toBe('WAVE');
+
+    const testDb = makeTestDb();
+    const pcmB64 = btoa(String.fromCharCode(...new Uint8Array(64)));
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: 'audio/L16;codec=pcm;rate=24000',
+                    data: pcmB64,
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    } as unknown as Response);
+
+    const geminiSettings: UserSettings = {
+      ...DEFAULT_SETTINGS,
+      ttsProvider: 'gemini',
+      gemini: {
+        apiKey: 'AQ.dummy-vertex-key',
+        model: 'gemini-2.5-flash-tts',
+        voice: 'Kore',
+      },
+    };
+
+    const res = await synthesizeSentenceAudio(
+      'Fix your life',
+      'en-US',
+      geminiSettings,
+      {},
+      {
+        database: testDb,
+        fetchImpl: fetchMock,
+        decodeWaveform: async () => ({ durationMs: 1850, peaks: [0.4, 0.8] }),
+      },
+    );
+    expect(res.audio.kind).toBe('tts-blob');
+    expect(res.blob?.type).toBe('audio/wav');
+    expect(res.blob?.size).toBe(44 + 64);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('aiplatform.googleapis.com/v1beta1');
+  });
+
+  it('synthesizes via Google Cloud TTS Chirp 3 HD using X-Goog-Api-Key and adapts EN/ZH/JA locales', async () => {
+    expect(resolveGoogleCloudVoiceForLang('en-US-Chirp3-HD-Aoede', 'en-US')).toEqual({
+      languageCode: 'en-US',
+      name: 'en-US-Chirp3-HD-Aoede',
+    });
+    expect(resolveGoogleCloudVoiceForLang('en-GB-Chirp3-HD-Aoede', 'en-US')).toEqual({
+      languageCode: 'en-GB',
+      name: 'en-GB-Chirp3-HD-Aoede',
+    });
+    expect(resolveGoogleCloudVoiceForLang('en-US-Chirp3-HD-Puck', 'zh-CN')).toEqual({
+      languageCode: 'cmn-CN',
+      name: 'cmn-CN-Chirp3-HD-Puck',
+    });
+    expect(resolveGoogleCloudVoiceForLang('en-US-Chirp3-HD-Aoede', 'ja-JP')).toEqual({
+      languageCode: 'ja-JP',
+      name: 'ja-JP-Chirp3-HD-Aoede',
+    });
+
+    const testDb = makeTestDb();
+    const mp3B64 = btoa('ID3FAKE_MP3_PAYLOAD');
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ audioContent: mp3B64 }),
+    } as unknown as Response);
+
+    const gcpSettings: UserSettings = {
+      ...DEFAULT_SETTINGS,
+      ttsProvider: 'google-cloud',
+      googleCloud: {
+        apiKey: 'AIzaDummyCloudTtsKey',
+        voice: 'en-US-Chirp3-HD-Aoede',
+      },
+    };
+
+    const res = await synthesizeSentenceAudio(
+      'Build discipline the slow way',
+      'en-US',
+      gcpSettings,
+      {},
+      {
+        database: testDb,
+        fetchImpl: fetchMock,
+        decodeWaveform: async () => ({ durationMs: 2100, peaks: [0.3, 0.9] }),
+      },
+    );
+
+    expect(res.audio.kind).toBe('tts-blob');
+    expect(res.blob?.type).toBe('audio/mpeg');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://texttospeech.googleapis.com/v1/text:synthesize');
+    expect((init.headers as Record<string, string>)['X-Goog-Api-Key']).toBe('AIzaDummyCloudTtsKey');
   });
 });

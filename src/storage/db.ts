@@ -1,5 +1,11 @@
 import Dexie, { type Table } from 'dexie';
-import type { SavedCard, SessionProgressRecord, TtsProviderId } from '../core/types';
+import type {
+  MistakeStatus,
+  MistakeWordEntry,
+  SavedCard,
+  SessionProgressRecord,
+  TtsProviderId,
+} from '../core/types';
 
 export interface TtsCacheEntry {
   cacheKey: string;
@@ -29,6 +35,7 @@ export interface StorageStats {
   recordingBytes: number;
   recordingCount: number;
   savedCardCount: number;
+  mistakeWordCount: number;
 }
 
 export class ShadoloDatabase extends Dexie {
@@ -36,6 +43,7 @@ export class ShadoloDatabase extends Dexie {
   sessions!: Table<SessionProgressRecord, string>;
   savedCards!: Table<SavedCard, string>;
   recordings!: Table<RecordingEntry, string>;
+  mistakeWords!: Table<MistakeWordEntry, string>;
 
   constructor(name = 'shadolo_studio_db') {
     super(name);
@@ -44,6 +52,13 @@ export class ShadoloDatabase extends Dexie {
       sessions: 'sessionId, sourceUrl, updatedAt',
       savedCards: 'id, lang, sourceKind, updatedAt',
       recordings: 'id, createdAt',
+    });
+    this.version(2).stores({
+      ttsCache: 'cacheKey, provider, lastAccessedAt, createdAt',
+      sessions: 'sessionId, sourceUrl, updatedAt',
+      savedCards: 'id, lang, sourceKind, updatedAt',
+      recordings: 'id, createdAt',
+      mistakeWords: 'id, status, lang, nextReviewAt, missCount, updatedAt',
     });
   }
 }
@@ -200,13 +215,70 @@ export async function deleteSavedCard(
   await database.savedCards.delete(id);
 }
 
+export async function listMistakeWords(
+  database: ShadoloDatabase = db,
+): Promise<MistakeWordEntry[]> {
+  return database.mistakeWords.orderBy('updatedAt').reverse().toArray();
+}
+
+export async function getMistakeWordsByIds(
+  ids: string[],
+  database: ShadoloDatabase = db,
+): Promise<Map<string, MistakeWordEntry>> {
+  if (ids.length === 0) return new Map();
+  const rows = await database.mistakeWords.bulkGet(ids);
+  const map = new Map<string, MistakeWordEntry>();
+  for (const row of rows) {
+    if (row) map.set(row.id, row);
+  }
+  return map;
+}
+
+export async function bulkUpsertMistakeWords(
+  entries: MistakeWordEntry[],
+  database: ShadoloDatabase = db,
+): Promise<void> {
+  if (entries.length === 0) return;
+  await database.mistakeWords.bulkPut(entries);
+}
+
+export async function upsertMistakeWord(
+  entry: MistakeWordEntry,
+  database: ShadoloDatabase = db,
+): Promise<void> {
+  await database.mistakeWords.put(entry);
+}
+
+export async function setMistakeWordStatus(
+  id: string,
+  status: MistakeStatus,
+  database: ShadoloDatabase = db,
+): Promise<void> {
+  const existing = await database.mistakeWords.get(id);
+  if (!existing) return;
+  await database.mistakeWords.put({
+    ...existing,
+    status,
+    correctStreak: status === 'mastered' ? Math.max(2, existing.correctStreak) : 0,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function deleteMistakeWord(
+  id: string,
+  database: ShadoloDatabase = db,
+): Promise<void> {
+  await database.mistakeWords.delete(id);
+}
+
 export async function getStorageStats(
   database: ShadoloDatabase = db,
 ): Promise<StorageStats> {
-  const [ttsItems, recItems, savedCardCount] = await Promise.all([
+  const [ttsItems, recItems, savedCardCount, mistakeWordCount] = await Promise.all([
     database.ttsCache.toArray(),
     database.recordings.toArray(),
     database.savedCards.count(),
+    database.mistakeWords.where('status').equals('active').count(),
   ]);
   return {
     ttsBytes: ttsItems.reduce((sum, item) => sum + item.byteSize, 0),
@@ -214,5 +286,6 @@ export async function getStorageStats(
     recordingBytes: recItems.reduce((sum, item) => sum + item.byteSize, 0),
     recordingCount: recItems.length,
     savedCardCount,
+    mistakeWordCount,
   };
 }

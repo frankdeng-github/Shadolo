@@ -1,4 +1,6 @@
-export type TtsProviderId = 'web-speech' | 'openai-compat' | 'azure' | 'elevenlabs';
+export type TtsProviderId = 'web-speech' | 'google-cloud' | 'gemini' | 'openai-compat' | 'azure' | 'elevenlabs';
+
+export type AsrProviderId = 'browser' | 'openai-compat';
 
 export type ShadowMode = 'listen-repeat' | 'sync-shadow';
 
@@ -10,9 +12,17 @@ export type PracticePhase =
   | 'comparing'
   | 'error';
 
-export type AsrPrivacyMode = 'local' | 'cloud' | 'off';
+export type AsrPrivacyMode = 'local' | 'cloud' | 'api' | 'off';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
+
+export type UiLocale = 'zh' | 'en' | 'bilingual';
+
+export type ChunkingPreset = 'compact' | 'balanced' | 'flow';
+
+export type MistakeCaptureMode = 'auto-1' | 'auto-2' | 'manual';
+
+export type MistakeStatus = 'active' | 'pending' | 'mastered' | 'ignored';
 
 export type LoopSetting = 1 | 2 | 3 | 'infinite';
 
@@ -40,6 +50,9 @@ export type AudioSource =
       startMs: number;
       endMs: number;
       trackLang: string;
+      /** True when start/end was linearly interpolated inside a coarse caption block */
+      interpolatedStart?: boolean;
+      interpolatedEnd?: boolean;
     }
   | {
       kind: 'tts-blob';
@@ -64,6 +77,8 @@ export interface ShadowUnit {
   sourceUrl: string;
   sourceTitle: string;
   audio: AudioSource;
+  /** Optional target mistake word highlighted during contextual mistake drills */
+  focusWord?: string;
 }
 
 export interface WordDiffItem {
@@ -118,10 +133,33 @@ export interface SavedCard {
   updatedAt: number;
 }
 
+export interface MistakeWordEntry {
+  id: string;
+  word: string;
+  lang: string;
+  status: MistakeStatus;
+  source: 'auto' | 'manual';
+  missCount: number;
+  correctStreak: number;
+  lastSpoken?: string;
+  contextSentence: string;
+  sourceTitle: string;
+  sourceUrl: string;
+  nextReviewAt: number;
+  reviewStage: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface UserSettings {
   theme: ThemePreference;
+  uiLocale: UiLocale;
   defaultLang: string;
+  selectedMicDeviceId: string;
   mode: ShadowMode;
+  chunkingPreset: ChunkingPreset;
+  segmentTailBufferMs: number;
+  mistakeCaptureMode: MistakeCaptureMode;
   playbackRate: number;
   loopCount: LoopSetting;
   autoAdvance: boolean;
@@ -129,7 +167,23 @@ export interface UserSettings {
   pttAutoCompare: boolean;
   preferOnDeviceAsr: boolean;
   enableAsrScoring: boolean;
+  asrProvider: AsrProviderId;
+  asrCompat: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    reuseTtsAuth: boolean;
+  };
   ttsProvider: TtsProviderId;
+  googleCloud: {
+    apiKey: string;
+    voice: string;
+  };
+  gemini: {
+    apiKey: string;
+    model: string;
+    voice: string;
+  };
   openaiCompat: {
     baseUrl: string;
     apiKey: string;
@@ -151,8 +205,13 @@ export interface UserSettings {
 
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'system',
+  uiLocale: 'bilingual',
   defaultLang: 'en-US',
+  selectedMicDeviceId: '',
   mode: 'listen-repeat',
+  chunkingPreset: 'balanced',
+  segmentTailBufferMs: 500,
+  mistakeCaptureMode: 'auto-1',
   playbackRate: 1.0,
   loopCount: 1,
   autoAdvance: true,
@@ -160,7 +219,23 @@ export const DEFAULT_SETTINGS: UserSettings = {
   pttAutoCompare: true,
   preferOnDeviceAsr: true,
   enableAsrScoring: true,
+  asrProvider: 'browser',
+  asrCompat: {
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    apiKey: '',
+    model: 'FunAudioLLM/SenseVoiceSmall',
+    reuseTtsAuth: true,
+  },
   ttsProvider: 'web-speech',
+  googleCloud: {
+    apiKey: '',
+    voice: 'en-US-Chirp3-HD-Aoede',
+  },
+  gemini: {
+    apiKey: '',
+    model: 'gemini-2.5-flash-tts',
+    voice: 'Kore',
+  },
   openaiCompat: {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',
@@ -200,6 +275,7 @@ export type RuntimeMessage =
   | { type: 'SHADOLO_TRIGGER_SHADOW'; payload: Omit<IncomingContentPayload, 'tabId'> }
   | { type: 'SHADOLO_LOAD_PAYLOAD'; payload: IncomingContentPayload }
   | { type: 'SHADOLO_REQUEST_ACTIVE_TAB_CONTEXT' }
+  | { type: 'SHADOLO_EXTRACT_AUTO' }
   | { type: 'SHADOLO_EXTRACT_ARTICLE' }
   | { type: 'SHADOLO_EXTRACT_YOUTUBE'; preferredLang?: string }
   | { type: 'SHADOLO_YT_PLAY_SEGMENT'; tabId: number; startMs: number; endMs: number; rate: number }

@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
+import * as Popover from '@radix-ui/react-popover';
 import * as Switch from '@radix-ui/react-switch';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import * as Select from '@radix-ui/react-select';
 import {
   ArrowLeftRight,
+  Ban,
   Bookmark,
+  BookmarkPlus,
+  BookOpen,
+  Check,
   ChevronDown,
   Eye,
   EyeOff,
@@ -23,15 +28,27 @@ import {
 import type {
   AsrPrivacyMode,
   CaptionTrackInfo,
-  LoopSetting,
+  MistakeWordEntry,
   ShadowMode,
   ShadowUnit,
+  UiLocale,
+  UserSettings,
 } from '../../../core/types';
+import { t } from '../../../core/i18n';
+import { buildMistakeId, normalizeMistakeWord } from '../../../core/mistakes';
+import {
+  formatShortVoiceLabel,
+  getGeminiQuickVoiceOptions,
+  getGoogleCloudQuickVoiceOptions,
+  getQuickVoiceOptions,
+} from '../../../tts/voice-presets';
 import { getAutoAdvanceDelayMs, type SessionState } from '../../../core/session-machine';
 import { LiveMicMeter, WaveformBars } from './WaveformBars';
 import { synthesizeDeterministicPeaks } from '../../../audio/waveform';
 
 interface PracticeStageProps {
+  locale: UiLocale;
+  settings: UserSettings;
   state: SessionState;
   currentUnit: ShadowUnit | undefined;
   tracks: CaptionTrackInfo[];
@@ -46,11 +63,18 @@ interface PracticeStageProps {
   userRecordingDurationMs: number;
   asrMode: AsrPrivacyMode;
   isBookmarked: boolean;
+  mistakeWordsMap: Map<string, MistakeWordEntry>;
+  lastAutoCapturedWords: string[];
   onCaptureActiveTab: () => void;
   onStartQuickText: (text: string) => void;
   onSelectTrack: (langCode: string) => void;
+  onSelectVoicePreset: (model: string, voice: string) => void;
   onToggleBlind: () => void;
   onToggleBookmark: () => void;
+  onSpeakWord: (word: string, lang: string) => void;
+  onToggleMistakeWord: (word: string, lang: string, matchedSpoken?: string) => void;
+  onIgnoreMistakeWord: (word: string, lang: string) => void;
+  onOpenMistakesTab: () => void;
   onReplay: () => void;
   onToggleRecord: () => void;
   onPlayOriginalOnly: () => void;
@@ -62,6 +86,8 @@ interface PracticeStageProps {
   onCycleLoop: () => void;
   onToggleAutoAdvance: (enabled: boolean) => void;
   onOpenSettings: () => void;
+  onOpenGuide: () => void;
+  onOpenMicSetup: () => void;
 }
 
 function formatMs(ms: number): string {
@@ -75,7 +101,33 @@ function formatDurationSec(ms: number): string {
   return `${(Math.max(100, ms) / 1000).toFixed(1)}s`;
 }
 
+function renderHighlightedText(text: string, focusWord: string): React.ReactNode {
+  const target = normalizeMistakeWord(focusWord);
+  if (!target) return text;
+  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(${escaped})`, 'gi');
+  const parts = text.split(re);
+  return parts.map((part, idx) =>
+    normalizeMistakeWord(part) === target ? (
+      <mark
+        key={idx}
+        className="rounded px-1 py-0.5"
+        style={{
+          backgroundColor: 'var(--semantic-close-soft)',
+          color: 'var(--semantic-close)',
+        }}
+      >
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    ),
+  );
+}
+
 export const PracticeStage: React.FC<PracticeStageProps> = ({
+  locale,
+  settings,
   state,
   currentUnit,
   tracks,
@@ -90,11 +142,18 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
   userRecordingDurationMs,
   asrMode,
   isBookmarked,
+  mistakeWordsMap,
+  lastAutoCapturedWords,
   onCaptureActiveTab,
   onStartQuickText,
   onSelectTrack,
+  onSelectVoicePreset,
   onToggleBlind,
   onToggleBookmark,
+  onSpeakWord,
+  onToggleMistakeWord,
+  onIgnoreMistakeWord,
+  onOpenMistakesTab,
   onReplay,
   onToggleRecord,
   onPlayOriginalOnly,
@@ -106,6 +165,8 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
   onCycleLoop,
   onToggleAutoAdvance,
   onOpenSettings,
+  onOpenGuide,
+  onOpenMicSetup,
 }) => {
   const [quickPaste, setQuickPaste] = useState('');
   const [countdownPaused, setCountdownPaused] = useState(false);
@@ -179,36 +240,62 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               >
                 <Volume2 className="h-3.5 w-3.5" strokeWidth={1.85} />
               </span>
-              <h2 className="text-[15px] font-semibold tracking-tight">Ready to shadow</h2>
+              <h2 className="text-[15px] font-semibold tracking-tight">{t(locale, 'readyTitle')}</h2>
             </div>
             <p className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              Open a YouTube video with captions, highlight any sentence on a webpage, or extract
-              the current article directly into one unified shadowing loop.
+              {t(locale, 'readyDesc')}
             </p>
             <div className="mt-4 flex flex-col gap-2">
               <button
                 type="button"
                 onClick={onCaptureActiveTab}
-                className="tactile-btn flex h-10 w-full items-center justify-center gap-2 rounded-xl px-4 text-[13.5px] font-medium"
+                className="tactile-btn flex h-10 w-full items-center justify-center gap-2 rounded-xl px-4 text-[13px] font-medium"
                 style={{
                   backgroundColor: 'var(--text-primary)',
                   color: 'var(--bg-canvas)',
                 }}
               >
-                <Play className="h-4 w-4" strokeWidth={2} />
-                Load Active YouTube / Article
+                <Play className="h-4 w-4 shrink-0" strokeWidth={2} />
+                <span className="truncate">{t(locale, 'loadActiveTab')}</span>
               </button>
               <button
                 type="button"
-                onClick={onOpenSettings}
+                onClick={onOpenGuide}
                 className="tactile-btn hover-surface flex h-9 w-full items-center justify-center gap-2 rounded-xl border px-3 text-[12.5px] font-medium"
                 style={{
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-secondary)',
+                  borderColor: 'var(--accent-source)',
+                  backgroundColor: 'var(--accent-source-soft)',
+                  color: 'var(--accent-source)',
                 }}
               >
-                Configure TTS Voice (OpenAI / Azure / Local)
+                <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{t(locale, 'readGuideBtn')}</span>
               </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenMicSetup}
+                  className="tactile-btn hover-surface flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[12px] font-medium"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <Mic className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{t(locale, 'micSetupBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="tactile-btn hover-surface flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[12px] font-medium"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <span className="truncate">{t(locale, 'configureTtsBtn')}</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -224,14 +311,14 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider"
               style={{ color: 'var(--text-secondary)' }}
             >
-              Quick Practice Scratchpad
+              {t(locale, 'quickScratchpadLabel')}
             </label>
             <textarea
               id="shadolo-quick-paste"
               rows={3}
               value={quickPaste}
               onChange={(e) => setQuickPaste(e.target.value)}
-              placeholder="Paste any English, Chinese, or Japanese sentence to synthesize and shadow immediately…"
+              placeholder={t(locale, 'quickScratchpadPlaceholder')}
               className="w-full resize-none rounded-lg border p-2.5 text-[13px] leading-relaxed focus:outline-none"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
@@ -239,9 +326,9 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
                 color: 'var(--text-primary)',
               }}
             />
-            <div className="mt-2.5 flex items-center justify-between">
-              <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-                Auto-detects language & splits sentences
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <span className="truncate text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                {t(locale, 'autoDetectHint')}
               </span>
               <button
                 type="button"
@@ -253,13 +340,13 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
                     setQuickPaste('');
                   }
                 }}
-                className="tactile-btn rounded-lg px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-40"
+                className="tactile-btn shrink-0 rounded-lg px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-40"
                 style={{
                   backgroundColor: 'var(--accent-source)',
                   color: '#FFFFFF',
                 }}
               >
-                Shadow Text
+                {t(locale, 'shadowTextBtn')}
               </button>
             </div>
           </div>
@@ -273,9 +360,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
             color: 'var(--text-secondary)',
           }}
         >
-          Tip: Select text on any webpage and click the floating <strong>Shadow</strong> pill, or
-          hold <span className="keycap">Shift</span> + <span className="keycap">Space</span> for
-          Push-to-Talk.
+          {t(locale, 'welcomeFooterTip')}
         </div>
       </div>
     );
@@ -310,12 +395,12 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
 
   const scoreBadgeText =
     scoreValue === null
-      ? 'Recording ready'
+      ? t(locale, 'audioReadyLabel')
       : scoreValue >= 85
-        ? 'Strong cadence'
+        ? t(locale, 'cadenceStrong')
         : scoreValue >= 65
-          ? 'Solid rhythm'
-          : 'Needs another pass';
+          ? t(locale, 'cadenceSolid')
+          : t(locale, 'cadenceRetry');
 
   const countdownRatio =
     countdownTotalRef.current > 0 ? Math.max(0, countdownRemainingMs / countdownTotalRef.current) : 0;
@@ -353,10 +438,103 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               {currentUnit.audio.kind === 'youtube-segment'
                 ? `YouTube · ${currentUnit.lang} · ${formatMs(currentUnit.audio.startMs)}`
                 : currentUnit.audio.kind === 'tts-blob'
-                  ? `TTS · ${currentUnit.audio.provider} · Cached`
+                  ? `TTS · ${formatShortVoiceLabel(
+                      settings.ttsProvider === 'google-cloud'
+                        ? 'google-cloud'
+                        : settings.ttsProvider === 'gemini'
+                          ? settings.gemini.model
+                          : settings.openaiCompat.model,
+                      settings.ttsProvider === 'google-cloud'
+                        ? settings.googleCloud.voice
+                        : settings.ttsProvider === 'gemini'
+                          ? settings.gemini.voice
+                          : settings.openaiCompat.voice,
+                    )}`
                   : `Quick Voice · ${currentUnit.lang}`}
             </span>
           </span>
+
+          {/* Direct Voice / Model Role Switcher for Article / Text TTS (Google Cloud, Gemini & OpenAI-compat) */}
+          {currentUnit.audio.kind !== 'youtube-segment' &&
+            (settings.ttsProvider === 'google-cloud' ||
+              settings.ttsProvider === 'gemini' ||
+              settings.ttsProvider === 'openai-compat') && (
+              <Select.Root
+                value={
+                  settings.ttsProvider === 'google-cloud'
+                    ? `google-cloud::${settings.googleCloud.voice}`
+                    : settings.ttsProvider === 'gemini'
+                      ? `${settings.gemini.model}::${settings.gemini.voice}`
+                      : `${settings.openaiCompat.model}::${settings.openaiCompat.voice}`
+                }
+                onValueChange={(val) => {
+                  const sep = val.indexOf('::');
+                  if (sep > 0) {
+                    onSelectVoicePreset(val.slice(0, sep), val.slice(sep + 2));
+                  }
+                }}
+              >
+                <Select.Trigger
+                  aria-label={t(locale, 'voicePickerLabel')}
+                  className="tactile-btn hover-border inline-flex h-6 max-w-[138px] items-center gap-1 rounded-full border px-2 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <Volume2 className="h-3 w-3 shrink-0" style={{ color: 'var(--accent-source)' }} />
+                  <span className="truncate">
+                    {formatShortVoiceLabel(
+                      settings.ttsProvider === 'google-cloud'
+                        ? 'google-cloud'
+                        : settings.ttsProvider === 'gemini'
+                          ? settings.gemini.model
+                          : settings.openaiCompat.model,
+                      settings.ttsProvider === 'google-cloud'
+                        ? settings.googleCloud.voice
+                        : settings.ttsProvider === 'gemini'
+                          ? settings.gemini.voice
+                          : settings.openaiCompat.voice,
+                    )}
+                  </span>
+                  <ChevronDown className="h-3 w-3 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                </Select.Trigger>
+                <Select.Portal>
+                  <Select.Content
+                    position="popper"
+                    sideOffset={4}
+                    className="radix-pop-content z-50 max-h-64 overflow-y-auto rounded-lg border p-1 shadow-lg"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-strong)',
+                    }}
+                  >
+                    <Select.Viewport>
+                      {(settings.ttsProvider === 'google-cloud'
+                        ? getGoogleCloudQuickVoiceOptions()
+                        : settings.ttsProvider === 'gemini'
+                          ? getGeminiQuickVoiceOptions(settings.gemini.model)
+                          : getQuickVoiceOptions(
+                              settings.openaiCompat.baseUrl,
+                              settings.openaiCompat.model,
+                            )
+                      ).map((opt) => (
+                        <Select.Item
+                          key={opt.id}
+                          value={opt.id}
+                          className="cursor-pointer rounded-md px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-subtle)]"
+                        >
+                          <Select.ItemText>
+                            {locale === 'en' ? opt.label : opt.labelZh}
+                          </Select.ItemText>
+                        </Select.Item>
+                      ))}
+                    </Select.Viewport>
+                  </Select.Content>
+                </Select.Portal>
+              </Select.Root>
+            )}
 
           {tracks.length > 1 && (
             <Select.Root value={activeTrackCode || tracks[0]?.languageCode || ''} onValueChange={onSelectTrack}>
@@ -433,7 +611,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
                 className="radix-pop-content z-50 rounded-md px-2 py-1 text-[11px] shadow-md"
                 style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
               >
-                Blind Listen Mask (B)
+                {t(locale, 'blindMaskTooltip')}
               </Tooltip.Content>
             </Tooltip.Portal>
           </Tooltip.Root>
@@ -443,7 +621,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               <button
                 type="button"
                 onClick={onToggleBookmark}
-                aria-label={isBookmarked ? 'Remove from Vault' : 'Save to Vault'}
+                aria-label={isBookmarked ? t(locale, 'savedInVault') : t(locale, 'saveToVault')}
                 aria-pressed={isBookmarked}
                 className="tactile-btn hover-surface inline-flex h-7 w-7 items-center justify-center rounded-lg border"
                 style={{
@@ -465,7 +643,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
                 className="radix-pop-content z-50 rounded-md px-2 py-1 text-[11px] shadow-md"
                 style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
               >
-                {isBookmarked ? 'Saved in Vault' : 'Save hard sentence to Vault'}
+                {isBookmarked ? t(locale, 'savedInVault') : t(locale, 'saveToVault')}
               </Tooltip.Content>
             </Tooltip.Portal>
           </Tooltip.Root>
@@ -484,7 +662,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
             }}
           >
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>YouTube ad playing — Shadolo paused automatically until the video resumes.</span>
+            <span>{t(locale, 'adPausedNotice')}</span>
           </div>
         )}
 
@@ -497,15 +675,27 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               color: 'var(--semantic-missed)',
             }}
           >
-            <span>{state.errorMessage}</span>
-            <button
-              type="button"
-              onClick={onReplay}
-              className="tactile-btn shrink-0 rounded-md px-2 py-1 text-[11.5px] font-medium"
-              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
-            >
-              Retry
-            </button>
+            <span className="min-w-0 flex-1 break-words">{state.errorMessage}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {/microphone|permission|dismissed|denied/i.test(state.errorMessage) && (
+                <button
+                  type="button"
+                  onClick={onOpenMicSetup}
+                  className="tactile-btn rounded-md px-2.5 py-1 text-[11.5px] font-semibold"
+                  style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
+                >
+                  {t(locale, 'micSetupBtn')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onReplay}
+                className="tactile-btn rounded-md px-2 py-1 text-[11.5px] font-medium"
+                style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+              >
+                {t(locale, 'retryBtn')}
+              </button>
+            </div>
           </div>
         )}
 
@@ -522,8 +712,8 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               <div className="flex flex-col">
                 <span className="text-[13px] font-semibold">
                   {state.latestScore
-                    ? `${state.latestScore.matchedCount} / ${state.latestScore.totalCount} words matched`
-                    : 'Audio comparison ready'}
+                    ? `${state.latestScore.matchedCount} / ${state.latestScore.totalCount} ${t(locale, 'wordsMatched')}`
+                    : t(locale, 'audioReadyLabel')}
                 </span>
                 <span className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                   {scoreBadgeText}
@@ -553,58 +743,199 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
         >
           {isComparing && state.latestScore ? (
             <>
-              <div className="mb-2.5 flex items-center justify-between text-[11px]">
+              <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px]">
                 <span
                   className="font-mono-tabular font-semibold uppercase tracking-wider"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  Original Diff
+                  {t(locale, 'originalDiffTitle')}
                 </span>
-                <div className="flex items-center gap-2.5" style={{ color: 'var(--text-secondary)' }}>
+                <div className="flex shrink-0 items-center gap-2" style={{ color: 'var(--text-secondary)' }}>
                   <span className="inline-flex items-center gap-1">
                     <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--semantic-correct)' }} />
-                    Match
+                    {t(locale, 'legendMatch')}
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--semantic-close)' }} />
-                    Close
+                    {t(locale, 'legendClose')}
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--semantic-missed)' }} />
-                    Missed
+                    {t(locale, 'legendMissed')}
                   </span>
                 </div>
               </div>
-              <p className="text-[17px] font-medium leading-[1.6] tracking-[-0.01em] break-words">
-                {state.latestScore.words.map((item, idx) => (
-                  <React.Fragment key={`${item.word}-${idx}`}>
-                    {idx > 0 && ' '}
-                    <span
-                      style={{
-                        color:
-                          item.status === 'correct'
-                            ? 'var(--semantic-correct)'
-                            : item.status === 'close'
-                              ? 'var(--semantic-close)'
-                              : 'var(--semantic-missed)',
-                        textDecorationLine:
-                          item.status === 'missed'
-                            ? 'line-through'
-                            : item.status === 'close'
-                              ? 'underline'
-                              : 'none',
-                        textDecorationStyle: item.status === 'close' ? 'dotted' : 'solid',
-                        textUnderlineOffset: '3px',
-                      }}
-                    >
-                      {item.word}
-                    </span>
-                  </React.Fragment>
-                ))}
+              <p className="text-[17px] font-medium leading-[1.65] tracking-[-0.01em] break-words">
+                {state.latestScore.words.map((item, idx) => {
+                  const id = buildMistakeId(item.word, currentUnit.lang);
+                  const existing = mistakeWordsMap.get(id);
+                  const isTracked = existing?.status === 'active';
+                  const isIgnored = existing?.status === 'ignored';
+                  return (
+                    <React.Fragment key={`${item.word}-${idx}`}>
+                      {idx > 0 && ' '}
+                      <Popover.Root>
+                        <Popover.Trigger asChild>
+                          <button
+                            type="button"
+                            className="inline cursor-pointer rounded px-0.5 align-baseline transition-colors hover:bg-[var(--bg-subtle)]"
+                            style={{
+                              color:
+                                item.status === 'correct'
+                                  ? 'var(--semantic-correct)'
+                                  : item.status === 'close'
+                                    ? 'var(--semantic-close)'
+                                    : 'var(--semantic-missed)',
+                              textDecorationLine:
+                                item.status === 'missed'
+                                  ? 'line-through'
+                                  : item.status === 'close'
+                                    ? 'underline'
+                                    : 'none',
+                              textDecorationStyle: item.status === 'close' ? 'dotted' : 'solid',
+                              textUnderlineOffset: '3px',
+                              boxShadow: isTracked ? 'inset 0 -2px 0 var(--semantic-close)' : 'none',
+                            }}
+                          >
+                            {item.word}
+                          </button>
+                        </Popover.Trigger>
+                        <Popover.Portal>
+                          <Popover.Content
+                            sideOffset={6}
+                            align="start"
+                            className="radix-pop-content z-50 w-52 space-y-1.5 rounded-xl border p-2.5 shadow-lg"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            <div className="flex items-center justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <span className="truncate text-[13.5px] font-semibold">{item.word}</span>
+                              {existing && existing.missCount > 0 && (
+                                <span
+                                  className="font-mono-tabular shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                                  style={{
+                                    backgroundColor: 'var(--semantic-missed-soft)',
+                                    color: 'var(--semantic-missed)',
+                                  }}
+                                >
+                                  ×{existing.missCount}
+                                </span>
+                              )}
+                            </div>
+                            {item.matchedSpoken && item.status !== 'correct' && (
+                              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                                {locale === 'en' ? 'Heard: ' : '读成: '}
+                                <span className="font-medium italic">{item.matchedSpoken}</span>
+                              </div>
+                            )}
+                            <div className="flex flex-col gap-1 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => onSpeakWord(item.word, currentUnit.lang)}
+                                className="tactile-btn hover-surface flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium"
+                              >
+                                <Volume2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-source)' }} />
+                                <span>{t(locale, 'mistakeSpeakWord')}</span>
+                              </button>
+                              <Popover.Close asChild>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onToggleMistakeWord(item.word, currentUnit.lang, item.matchedSpoken)
+                                  }
+                                  className="tactile-btn hover-surface flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium"
+                                >
+                                  {isTracked ? (
+                                    <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--semantic-correct)' }} />
+                                  ) : (
+                                    <BookmarkPlus className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--semantic-close)' }} />
+                                  )}
+                                  <span>
+                                    {isTracked ? t(locale, 'mistakePinRemove') : t(locale, 'mistakePinAdd')}
+                                  </span>
+                                </button>
+                              </Popover.Close>
+                              {!isIgnored && (
+                                <Popover.Close asChild>
+                                  <button
+                                    type="button"
+                                    onClick={() => onIgnoreMistakeWord(item.word, currentUnit.lang)}
+                                    className="tactile-btn hover-surface flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px]"
+                                    style={{ color: 'var(--text-secondary)' }}
+                                  >
+                                    <Ban className="h-3.5 w-3.5 shrink-0" />
+                                    <span>{t(locale, 'mistakeIgnoreWord')}</span>
+                                  </button>
+                                </Popover.Close>
+                              )}
+                            </div>
+                          </Popover.Content>
+                        </Popover.Portal>
+                      </Popover.Root>
+                    </React.Fragment>
+                  );
+                })}
               </p>
+
+              {/* Subtle Interactive Hint + Auto-Captured Mistakes Footer */}
+              <div
+                className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t pt-2 text-[11px]"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+              >
+                {lastAutoCapturedWords.length > 0 ? (
+                  <>
+                    <span className="min-w-0 truncate">
+                      {t(locale, 'mistakeAutoCapturedPrefix')} ({lastAutoCapturedWords.length}):{' '}
+                      <strong className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                        {lastAutoCapturedWords.slice(0, 4).join(', ')}
+                        {lastAutoCapturedWords.length > 4 ? '…' : ''}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenMistakesTab}
+                      className="tactile-btn shrink-0 font-medium underline underline-offset-2"
+                      style={{ color: 'var(--accent-source)' }}
+                    >
+                      {t(locale, 'mistakeViewAll')}
+                    </button>
+                  </>
+                ) : (
+                  <span>{t(locale, 'mistakeTapHint')}</span>
+                )}
+              </div>
             </>
           ) : (
             <div className="relative">
+              {currentUnit.focusWord && (
+                <div
+                  className="mb-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px]"
+                  style={{
+                    backgroundColor: 'var(--semantic-close-soft)',
+                    color: 'var(--semantic-close)',
+                  }}
+                >
+                  <span className="truncate font-medium">
+                    {t(locale, 'mistakeFocusLabel')}:{' '}
+                    <strong className="font-semibold">{currentUnit.focusWord}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSpeakWord(currentUnit.focusWord!, currentUnit.lang)}
+                    className="tactile-btn inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Volume2 className="h-3 w-3" />
+                    <span>{t(locale, 'mistakeSpeakWord')}</span>
+                  </button>
+                </div>
+              )}
               {state.blindMasked ? (
                 <button
                   type="button"
@@ -622,12 +953,14 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     <EyeOff className="h-3.5 w-3.5" />
-                    Blind listening active — click or press B to reveal
+                    {t(locale, 'blindActiveHint')}
                   </span>
                 </button>
               ) : (
                 <p className="text-[18px] font-medium leading-[1.55] tracking-[-0.01em] break-words">
-                  {currentUnit.text}
+                  {currentUnit.focusWord
+                    ? renderHighlightedText(currentUnit.text, currentUnit.focusWord)
+                    : currentUnit.text}
                 </p>
               )}
             </div>
@@ -648,7 +981,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-[12px]">
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: 'var(--accent-source)' }} />
-                  <span className="font-semibold">Original</span>
+                  <span className="font-semibold">{t(locale, 'trackOriginal')}</span>
                   <span className="font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
                     ({currentUnit.audio.kind === 'youtube-segment' ? 'Video' : 'TTS'} · {formatDurationSec(sourceDurationMs)})
                   </span>
@@ -682,9 +1015,9 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-[12px]">
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: 'var(--accent-record)' }} />
-                  <span className="font-semibold">Your Voice</span>
+                  <span className="font-semibold">{t(locale, 'trackYourVoice')}</span>
                   <span className="font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
-                    ({userRecordingPeaks ? formatDurationSec(userRecordingDurationMs) : 'No audio'})
+                    ({userRecordingPeaks ? formatDurationSec(userRecordingDurationMs) : t(locale, 'noAudio')})
                   </span>
                 </div>
                 <button
@@ -721,7 +1054,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               }}
             >
               <ArrowLeftRight className="h-3.5 w-3.5" style={{ color: 'var(--accent-source)' }} />
-              <span>Play A → B Sequential</span>
+              <span>{t(locale, 'playABSequential')}</span>
               <span className="keycap">A</span>
             </button>
           </div>
@@ -736,7 +1069,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
             {isSynthesizing ? (
               <div className="flex h-10 items-center justify-center gap-2 text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
                 <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--accent-source)' }} />
-                <span>Synthesizing natural audio…</span>
+                <span>{t(locale, 'synthesizingTts')}</span>
               </div>
             ) : (
               <WaveformBars
@@ -756,7 +1089,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               <LiveMicMeter level={micLevel} active={isRecording} />
             </div>
 
-            <div className="flex items-center justify-between text-[11.5px]">
+            <div className="flex items-center justify-between gap-2 text-[11.5px]">
               <div className="flex items-center gap-1.5 font-mono-tabular">
                 <span
                   className="h-2 w-2 rounded-full"
@@ -770,32 +1103,47 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
                 />
                 <span style={{ color: 'var(--text-primary)' }}>
                   {isSynthesizing
-                    ? 'Preparing TTS'
+                    ? t(locale, 'statusPreparing')
                     : isRecording
-                      ? `Recording · ${formatDurationSec(recordingElapsedMs)}`
+                      ? `${t(locale, 'statusRecording')} · ${formatDurationSec(recordingElapsedMs)}`
                       : isPlaying
                         ? state.mode === 'sync-shadow'
-                          ? 'Sync Shadowing…'
-                          : 'Listening to source…'
-                        : 'Ready'}
+                          ? t(locale, 'statusSyncShadow')
+                          : t(locale, 'statusListening')
+                        : t(locale, 'statusReady')}
                 </span>
               </div>
 
-              <span
-                className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                  color: asrMode === 'local' ? 'var(--semantic-correct)' : 'var(--text-secondary)',
-                }}
-              >
-                <ShieldCheck className="h-3 w-3" />
-                {asrMode === 'local'
-                  ? 'On-device ASR'
-                  : asrMode === 'cloud'
-                    ? 'Chrome Cloud ASR'
-                    : 'Audio-only'}
-              </span>
+              <div className="flex items-center gap-1.5">
+                {isRecording && (
+                  <button
+                    type="button"
+                    onClick={onToggleRecord}
+                    className="tactile-btn inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold"
+                    style={{ backgroundColor: 'var(--accent-record)', color: '#FFFFFF' }}
+                  >
+                    <Square className="h-2.5 w-2.5" fill="currentColor" />
+                    <span>{t(locale, 'stopAndScoreBtn')}</span>
+                  </button>
+                )}
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: asrMode === 'local' ? 'var(--semantic-correct)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  {asrMode === 'local'
+                    ? t(locale, 'asrLocal')
+                    : asrMode === 'api'
+                      ? t(locale, 'asrApi')
+                      : asrMode === 'cloud'
+                        ? t(locale, 'asrCloud')
+                        : t(locale, 'asrOff')}
+                </span>
+              </div>
             </div>
           </div>
         )}
@@ -810,13 +1158,21 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
             }}
           >
             <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-mono-tabular uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-              <span>You Said</span>
-              <span>{asrMode === 'local' ? 'ASR · Local' : asrMode === 'cloud' ? 'ASR · Cloud' : 'Audio'}</span>
+              <span>{t(locale, 'youSaidLabel')}</span>
+              <span>
+                {asrMode === 'local'
+                  ? 'ASR · Local'
+                  : asrMode === 'api'
+                    ? 'ASR · SenseVoice'
+                    : asrMode === 'cloud'
+                      ? 'ASR · Cloud'
+                      : 'Audio'}
+              </span>
             </div>
             <p className="text-[13.5px] leading-relaxed">
               {state.latestScore.userWords.length === 0 ? (
                 <span style={{ color: 'var(--text-muted)' }}>
-                  (No speech transcript captured — listen to Your Voice above)
+                  {t(locale, 'noTranscriptHint')}
                 </span>
               ) : (
                 state.latestScore.userWords.map((uw, idx) => (
@@ -845,9 +1201,16 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
             }}
           >
             <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-              You&apos;re saying:{' '}
+              {t(locale, 'youreSayingLabel')}
             </span>
-            <span>{state.liveTranscript || (isRecording ? 'Listening…' : '—')}</span>
+            <span>
+              {state.liveTranscript ||
+                (isRecording
+                  ? asrMode === 'api'
+                    ? t(locale, 'apiAsrRecordingHint')
+                    : t(locale, 'listeningDots')
+                  : '—')}
+            </span>
           </div>
         )}
       </div>
@@ -875,8 +1238,8 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
             <div className="flex items-center justify-between font-mono-tabular text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
               <span>
                 {countdownPaused
-                  ? 'Countdown paused while reviewing'
-                  : `Next in ${(countdownRemainingMs / 1000).toFixed(1)}s · hover to pause`}
+                  ? t(locale, 'countdownPaused')
+                  : `${t(locale, 'countdownNextPrefix')} ${(countdownRemainingMs / 1000).toFixed(1)}s · ${t(locale, 'hoverToPause')}`}
               </span>
               {state.loopTarget !== 1 && (
                 <span>
@@ -901,24 +1264,24 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
             <button
               type="button"
               onClick={() => onSetMode('listen-repeat')}
-              className="rounded-md px-2 py-1"
+              className="rounded-md px-2 py-1 whitespace-nowrap"
               style={{
                 backgroundColor: state.mode === 'listen-repeat' ? 'var(--bg-surface)' : 'transparent',
                 color: state.mode === 'listen-repeat' ? 'var(--text-primary)' : 'var(--text-secondary)',
               }}
             >
-              Listen &amp; Repeat
+              {t(locale, 'modeListenRepeat')}
             </button>
             <button
               type="button"
               onClick={() => onSetMode('sync-shadow')}
-              className="rounded-md px-2 py-1"
+              className="rounded-md px-2 py-1 whitespace-nowrap"
               style={{
                 backgroundColor: state.mode === 'sync-shadow' ? 'var(--bg-surface)' : 'transparent',
                 color: state.mode === 'sync-shadow' ? 'var(--text-primary)' : 'var(--text-secondary)',
               }}
             >
-              Sync Shadow
+              {t(locale, 'modeSyncShadow')}
             </button>
           </div>
 
@@ -957,7 +1320,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
                 borderColor: 'var(--border-subtle)',
               }}
             >
-              <span style={{ color: 'var(--text-secondary)' }}>Auto</span>
+              <span style={{ color: 'var(--text-secondary)' }}>{t(locale, 'autoToggle')}</span>
               <Switch.Root
                 checked={state.autoAdvance}
                 onCheckedChange={onToggleAutoAdvance}
@@ -991,7 +1354,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
           >
             <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.9} />
             <span className="inline-flex items-center gap-1">
-              Replay <span className="keycap">R</span>
+              {t(locale, 'btnReplay')} <span className="keycap">R</span>
             </span>
           </button>
 
@@ -1010,7 +1373,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
               <Mic className="h-3.5 w-3.5" strokeWidth={2} />
             )}
             <span className="inline-flex items-center gap-1">
-              {isRecording ? 'Stop' : isComparing ? 'Retry' : 'Speak'}
+              {isRecording ? t(locale, 'btnStop') : isComparing ? t(locale, 'btnRetry') : t(locale, 'btnSpeak')}
               <span className="keycap keycap-inverse">Space</span>
             </span>
           </button>
@@ -1028,7 +1391,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
           >
             <ArrowLeftRight className="h-3.5 w-3.5" strokeWidth={1.9} />
             <span className="inline-flex items-center gap-1">
-              Compare <span className="keycap">A</span>
+              {t(locale, 'btnCompare')} <span className="keycap">A</span>
             </span>
           </button>
 
@@ -1044,13 +1407,15 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({
           >
             <SkipForward className="h-3.5 w-3.5" strokeWidth={1.9} />
             <span className="inline-flex items-center gap-1">
-              Next <span className={isComparing ? 'keycap keycap-inverse' : 'keycap'}>N</span>
+              {t(locale, 'btnNext')} <span className={isComparing ? 'keycap keycap-inverse' : 'keycap'}>N</span>
             </span>
           </button>
         </div>
 
         <p className="mt-2 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
-          Hold <strong style={{ color: 'var(--text-secondary)' }}>Shift+Space</strong> anywhere for Push-to-Talk
+          {t(locale, 'pttFooterHintPrefix')}{' '}
+          <strong style={{ color: 'var(--text-secondary)' }}>Shift+Space</strong>{' '}
+          {t(locale, 'pttFooterHintSuffix')}
         </p>
       </div>
     </div>

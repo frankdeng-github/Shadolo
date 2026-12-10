@@ -1,11 +1,15 @@
 import { Readability } from '@mozilla/readability';
 import type { CaptionTrackInfo, RuntimeMessage, TimedSegment } from '../core/types';
-import { detectLanguageFromText } from '../core/segmentation';
+import { detectLanguageFromText, extractTextFromHtmlBlocks } from '../core/segmentation';
 
 export default defineContentScript({
   matches: ['http://*/*', 'https://*/*'],
   runAt: 'document_idle',
   main(ctx) {
+    const win = window as unknown as { __SHADOLO_CONTENT_ACTIVE__?: boolean };
+    if (win.__SHADOLO_CONTENT_ACTIVE__) return;
+    win.__SHADOLO_CONTENT_ACTIVE__ = true;
+
     const isYouTube = location.hostname.includes('youtube.com');
 
     // --- 1. Precision YouTube Video Segment Controller (rVFC / rAF, <35ms jitter) ---
@@ -62,6 +66,11 @@ export default defineContentScript({
             tabId: -1,
             isAdPlaying: adNow,
           } satisfies RuntimeMessage).catch(() => {});
+        }
+
+        if (video.seeking) {
+          scheduleNext();
+          return;
         }
 
         if (!adNow && !video.paused && video.currentTime >= endSec) {
@@ -175,11 +184,15 @@ export default defineContentScript({
     function extractArticleText(): { title: string; text: string; lang: string } {
       const cloned = document.cloneNode(true) as Document;
       const article = new Readability(cloned).parse();
-      const rawText = (article?.textContent || document.body.innerText || '')
+      const rawText = (
+        article?.content
+          ? extractTextFromHtmlBlocks(article.content)
+          : (article?.textContent || document.body.innerText || '')
+      )
         .replace(/\n{3,}/g, '\n\n')
         .trim();
       const docLang = document.documentElement.lang?.trim() || '';
-      const lang = docLang || detectLanguageFromText(rawText);
+      const lang = detectLanguageFromText(rawText, docLang || 'en-US');
       return {
         title: (article?.title || document.title || 'Web Article').trim(),
         text: rawText.slice(0, 28000),
@@ -270,7 +283,7 @@ export default defineContentScript({
         const text = selectedTextCache;
         hidePill();
         if (!text) return;
-        const lang = document.documentElement.lang?.trim() || detectLanguageFromText(text);
+        const lang = detectLanguageFromText(text, document.documentElement.lang?.trim() || 'en-US');
         void chrome.runtime.sendMessage({
           type: 'SHADOLO_TRIGGER_SHADOW',
           payload: {
@@ -377,6 +390,78 @@ export default defineContentScript({
       _sender: chrome.runtime.MessageSender,
       sendResponse: (res: unknown) => void,
     ) => {
+      if (msg.type === 'SHADOLO_EXTRACT_AUTO') {
+        // 1. YouTube watch page -> native captions
+        if (/youtube\.com\/watch/i.test(location.href)) {
+          void requestYouTubeCaptions()
+            .then((data) => {
+              const video = getVideo();
+              sendResponse({
+                ok: true,
+                payload: {
+                  sourceKind: 'youtube',
+                  sourceUrl: location.href,
+                  sourceTitle: document.title.replace(/\s*-\s*YouTube$/, '').trim() || 'YouTube Video',
+                  videoId: data.videoId,
+                  tracks: data.tracks,
+                  activeTrackLang: data.activeTrackLang,
+                  segments: data.segments,
+                  startTimeMs: video ? Math.round(video.currentTime * 1000) : 0,
+                },
+              });
+            })
+            .catch((err) => {
+              sendResponse({
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+          return true;
+        }
+
+        // 2. Active text selection on page -> shadow highlighted text directly
+        const selected = window.getSelection()?.toString().trim() ?? '';
+        if (selected.length >= 3) {
+          const docLang = document.documentElement.lang?.trim() || '';
+          sendResponse({
+            ok: true,
+            payload: {
+              sourceKind: 'selection',
+              sourceUrl: location.href,
+              sourceTitle: document.title || location.hostname,
+              lang: detectLanguageFromText(selected, docLang || 'en-US'),
+              rawText: selected,
+            },
+          });
+          return false;
+        }
+
+        // 3. Full article / webpage text extraction
+        try {
+          const extracted = extractArticleText();
+          if (!extracted.text) {
+            sendResponse({ ok: false, error: 'No readable text found on this page.' });
+            return false;
+          }
+          sendResponse({
+            ok: true,
+            payload: {
+              sourceKind: 'article',
+              sourceUrl: location.href,
+              sourceTitle: extracted.title,
+              lang: extracted.lang,
+              rawText: extracted.text,
+            },
+          });
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Article extraction failed.',
+          });
+        }
+        return false;
+      }
+
       if (msg.type === 'SHADOLO_EXTRACT_ARTICLE') {
         try {
           const extracted = extractArticleText();
@@ -456,6 +541,7 @@ export default defineContentScript({
     chrome.runtime.onMessage.addListener(onMessage);
 
     ctx.onInvalidated(() => {
+      win.__SHADOLO_CONTENT_ACTIVE__ = false;
       stopWatchingSegment();
       document.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('mousedown', onMouseDown);

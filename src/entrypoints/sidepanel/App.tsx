@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { Settings } from 'lucide-react';
+import { BookOpen, Mic, Settings } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
 import {
   DEFAULT_SETTINGS,
@@ -8,15 +8,27 @@ import {
   type CaptionTrackInfo,
   type IncomingContentPayload,
   type LoopSetting,
+  type MistakeStatus,
+  type MistakeWordEntry,
   type RuntimeMessage,
   type SavedCard,
   type ShadowMode,
   type ShadowUnit,
+  type UiLocale,
   type UserSettings,
 } from '../../core/types';
+import { t } from '../../core/i18n';
+import {
+  buildManualMistakeEntry,
+  buildMistakeId,
+  computeScoreMistakeUpdates,
+  formatMistakesAsTsv,
+  normalizeMistakeWord,
+} from '../../core/mistakes';
 import {
   detectLanguageFromText,
   mergeSegmentsIntoSentences,
+  resolveYoutubePlaybackWindow,
   splitTextIntoSentences,
 } from '../../core/segmentation';
 import { scoreShadowAttempt } from '../../core/scoring';
@@ -25,23 +37,34 @@ import {
   sessionReducer,
 } from '../../core/session-machine';
 import {
+  bulkUpsertMistakeWords,
   clearTtsCache,
+  deleteMistakeWord,
   deleteSavedCard,
   getCachedTts,
+  getMistakeWordsByIds,
   getRecording,
   getSessionProgressByUrl,
   getStorageStats,
+  listMistakeWords,
   listSavedCards,
   saveRecording,
+  setMistakeWordStatus,
+  upsertMistakeWord,
   upsertSavedCard,
   upsertSessionProgress,
   type StorageStats,
 } from '../../storage/db';
-import { loadSettings, saveSettings } from '../../storage/settings';
+import { loadSettings, onSettingsChanged, saveSettings } from '../../storage/settings';
 import { synthesizeSentenceAudio } from '../../tts/providers';
 import { AudioClipPlayer, speakWithBrowserSynthesis } from '../../audio/waveform';
 import { VoiceRecorder, type RecordingResult } from '../../audio/recorder';
-import { mapCaptionLangToBcp47, ShadowAsrEngine } from '../../audio/asr';
+import {
+  isApiAsrConfigured,
+  mapCaptionLangToBcp47,
+  ShadowAsrEngine,
+  transcribeAudioViaApi,
+} from '../../audio/asr';
 import { PracticeStage } from './components/PracticeStage';
 import { QueueView, VaultView } from './components/QueueAndVault';
 import { SettingsView } from './components/SettingsView';
@@ -50,10 +73,28 @@ type MainTab = 'practice' | 'queue' | 'vault';
 
 const SPEED_STEPS = [0.7, 0.85, 1.0, 1.15, 1.3];
 const LOOP_STEPS: LoopSetting[] = [1, 2, 3, 'infinite'];
+const LOCALE_STEPS: UiLocale[] = ['zh', 'en', 'bilingual'];
 const PENDING_PAYLOAD_KEY = 'shadolo_pending_payload';
+
+function openBuiltInGuide(): void {
+  if (typeof chrome !== 'undefined' && chrome.tabs?.create && chrome.runtime?.getURL) {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('/guide.html') });
+    return;
+  }
+  window.open('/guide.html', '_blank', 'noopener');
+}
+
+function openMicSetupPage(): void {
+  if (typeof chrome !== 'undefined' && chrome.tabs?.create && chrome.runtime?.getURL) {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('/mic-setup.html') });
+    return;
+  }
+  window.open('/mic-setup.html', '_blank', 'noopener');
+}
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<MainTab>('practice');
+  const [vaultSubTab, setVaultSubTab] = useState<'words' | 'sentences'>('words');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [state, dispatch] = useReducer(sessionReducer, undefined, () =>
@@ -62,13 +103,24 @@ export const App: React.FC = () => {
   const [tracks, setTracks] = useState<CaptionTrackInfo[]>([]);
   const [activeTrackCode, setActiveTrackCode] = useState<string>('');
   const [savedCards, setSavedCards] = useState<SavedCard[]>([]);
+  const [mistakeWords, setMistakeWords] = useState<MistakeWordEntry[]>([]);
+  const [lastAutoCapturedWords, setLastAutoCapturedWords] = useState<string[]>([]);
   const [storageStats, setStorageStats] = useState<StorageStats>({
     ttsBytes: 0,
     ttsCount: 0,
     recordingBytes: 0,
     recordingCount: 0,
     savedCardCount: 0,
+    mistakeWordCount: 0,
   });
+
+  const mistakeWordsMap = useMemo(() => {
+    const map = new Map<string, MistakeWordEntry>();
+    for (const entry of mistakeWords) {
+      map.set(entry.id, entry);
+    }
+    return map;
+  }, [mistakeWords]);
 
   // Live audio telemetry
   const [sourceProgress, setSourceProgress] = useState(0);
@@ -78,6 +130,7 @@ export const App: React.FC = () => {
   const [recordingElapsedMs, setRecordingElapsedMs] = useState(0);
   const [latestRecording, setLatestRecording] = useState<RecordingResult | null>(null);
   const [asrMode, setAsrMode] = useState<AsrPrivacyMode>('off');
+  const [micPermission, setMicPermission] = useState<'checking' | 'granted' | 'prompt' | 'denied'>('checking');
 
   // Refs for imperative audio engines & latest state inside listeners
   const stateRef = useRef(state);
@@ -89,10 +142,12 @@ export const App: React.FC = () => {
 
   const sourcePlayerRef = useRef(new AudioClipPlayer());
   const userPlayerRef = useRef(new AudioClipPlayer());
+  const wordPreviewPlayerRef = useRef(new AudioClipPlayer());
   const speechCancelRef = useRef<(() => void) | null>(null);
   const recorderRef = useRef(new VoiceRecorder());
   const asrRef = useRef(new ShadowAsrEngine());
   const activeTabIdRef = useRef<number>(-1);
+  const lastPayloadRef = useRef<IncomingContentPayload | null>(null);
   const ytProgressRafRef = useRef<number | null>(null);
   const syncDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const comparingAbortedRef = useRef(false);
@@ -100,11 +155,50 @@ export const App: React.FC = () => {
   const currentUnit: ShadowUnit | undefined = state.units[state.currentIndex];
 
   const refreshVaultAndStats = useCallback(async () => {
-    const [cards, stats] = await Promise.all([listSavedCards(), getStorageStats()]);
+    const [cards, mistakes, stats] = await Promise.all([
+      listSavedCards(),
+      listMistakeWords(),
+      getStorageStats(),
+    ]);
     setSavedCards(cards);
+    setMistakeWords(mistakes);
     setStorageStats(stats);
   }, []);
 
+  // Auto-check microphone permission on Side Panel open and stay live-synced when granted in mic-setup.html
+  useEffect(() => {
+    let statusRef: PermissionStatus | null = null;
+    let active = true;
+    const syncPerm = async () => {
+      try {
+        if (navigator.permissions?.query) {
+          const status = await navigator.permissions.query({
+            name: 'microphone' as PermissionName,
+          });
+          if (!active) return;
+          statusRef = status;
+          setMicPermission(status.state as 'granted' | 'prompt' | 'denied');
+          status.onchange = () => {
+            if (active) setMicPermission(status.state as 'granted' | 'prompt' | 'denied');
+          };
+          return;
+        }
+      } catch {
+        // Fallback when Permissions API is unavailable
+      }
+      if (active) setMicPermission('prompt');
+    };
+    void syncPerm();
+    const onFocus = () => {
+      void syncPerm();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      if (statusRef) statusRef.onchange = null;
+    };
+  }, []);
   // Apply Acoustic Studio light/dark theme to document root
   useEffect(() => {
     const root = document.documentElement;
@@ -156,9 +250,12 @@ export const App: React.FC = () => {
   const finalizeRecording = useCallback(
     async (expectedToken: number) => {
       const unit = stateRef.current.units[stateRef.current.currentIndex];
-      const [rec, spokenText] = await Promise.all([
+      const cfg = settingsRef.current;
+      const useApiAsr = cfg.enableAsrScoring && isApiAsrConfigured(cfg);
+
+      const [rec, browserTranscript] = await Promise.all([
         recorderRef.current.stop(),
-        asrRef.current.stopAndReadTranscript(),
+        useApiAsr ? Promise.resolve('') : asrRef.current.stopAndReadTranscript(),
       ]);
 
       setMicLevel(0);
@@ -166,16 +263,92 @@ export const App: React.FC = () => {
       if (expectedToken !== stateRef.current.attemptToken) return;
       if (rec) {
         setLatestRecording(rec);
+        const peakMax = rec.peaks.reduce((m, v) => (v > m ? v : m), 0);
+        if (rec.durationMs >= 600 && peakMax <= 0.05) {
+          toast.warning(
+            cfg.uiLocale === 'en'
+              ? 'No microphone input detected. Check hardware mute / USB or run Mic Test.'
+              : '未检测到麦克风声音（全静音），请检查机身静音键/USB 或点击测试麦克风',
+            {
+              action: {
+                label: cfg.uiLocale === 'en' ? 'Mic Test' : '测试麦克风',
+                onClick: openMicSetupPage,
+              },
+            },
+          );
+        }
       }
 
+      let spokenText = browserTranscript;
+      if (useApiAsr && rec) {
+        dispatch({
+          type: 'UPDATE_LIVE_TRANSCRIPT',
+          token: expectedToken,
+          text:
+            cfg.uiLocale === 'en'
+              ? 'Transcribing with SenseVoice…'
+              : '正在通过 SenseVoice 识别…',
+        });
+        try {
+          spokenText = await transcribeAudioViaApi(rec.blob, cfg);
+        } catch (err) {
+          toast.warning(
+            err instanceof Error ? err.message : 'ASR API failed; keeping audio comparison.',
+          );
+          spokenText = '';
+        }
+      }
+
+      if (expectedToken !== stateRef.current.attemptToken) return;
+
       const score =
-        unit && settingsRef.current.enableAsrScoring && asrRef.current.isSupported()
+        unit && cfg.enableAsrScoring && (useApiAsr || asrRef.current.isSupported())
           ? scoreShadowAttempt(unit.text, spokenText, unit.lang)
           : null;
 
       dispatch({ type: 'FINISH_RECORDING', token: expectedToken, score });
+
+      // Update Mistake Notebook (noise-filtered auto-capture + 2x consecutive correct graduation)
+      if (score && unit) {
+        try {
+          const ids = Array.from(
+            new Set(
+              score.words
+                .map((w) => buildMistakeId(w.word, unit.lang))
+                .filter((id) => !id.endsWith(':')),
+            ),
+          );
+          const existingMap = await getMistakeWordsByIds(ids);
+          const update = computeScoreMistakeUpdates({
+            score,
+            existingMap,
+            contextSentence: unit.text,
+            sourceTitle: unit.sourceTitle,
+            sourceUrl: unit.sourceUrl,
+            lang: unit.lang,
+            mode: cfg.mistakeCaptureMode,
+          });
+          setLastAutoCapturedWords(update.autoCapturedWords);
+          if (update.upserts.length > 0) {
+            await bulkUpsertMistakeWords(update.upserts);
+            await refreshVaultAndStats();
+          }
+          if (update.graduatedWords.length > 0) {
+            const label = update.graduatedWords.slice(0, 3).join(', ');
+            toast.success(
+              cfg.uiLocale === 'en'
+                ? `Mastered & cleared from Mistakes: ${label}`
+                : `✓ 已攻克毕业：${label}`,
+            );
+          }
+        } catch {
+          // Never block practice flow if IndexedDB update fails
+        }
+      } else {
+        setLastAutoCapturedWords([]);
+      }
     },
-    [],
+    [refreshVaultAndStats],
   );
 
   const beginRecording = useCallback(
@@ -183,32 +356,47 @@ export const App: React.FC = () => {
       const unit = stateRef.current.units[stateRef.current.currentIndex];
       if (!unit) return;
 
+      const cfg = settingsRef.current;
+      const useApiAsr = cfg.enableAsrScoring && isApiAsrConfigured(cfg);
+
       setRecordingElapsedMs(0);
       setLatestRecording(null);
+      setLastAutoCapturedWords([]);
 
       try {
         await recorderRef.current.start({
+          deviceId: cfg.selectedMicDeviceId || undefined,
           maxDurationMs: 22000,
+          silenceTimeoutMs: useApiAsr && options.silenceAutoFinalize ? 1600 : undefined,
           onLevel: (level, elapsedMs) => {
             setMicLevel(level);
             setRecordingElapsedMs(elapsedMs);
+          },
+          onSilenceFinalize: () => {
+            if (useApiAsr && options.silenceAutoFinalize && !stateRef.current.pttActive) {
+              void finalizeRecording(token);
+            }
           },
           onMaxDuration: () => {
             void finalizeRecording(token);
           },
         });
+        setMicPermission('granted');
       } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : 'Microphone permission was denied.';
+        if (/permission|dismissed|denied|notallowed/i.test(rawMsg)) {
+          setMicPermission(rawMsg.toLowerCase().includes('denied') ? 'denied' : 'prompt');
+        }
         dispatch({
           type: 'SET_ERROR',
-          message:
-            err instanceof Error
-              ? `Microphone unavailable: ${err.message}`
-              : 'Microphone permission was denied.',
+          message: `Microphone unavailable: ${rawMsg}`,
         });
         return;
       }
 
-      if (settingsRef.current.enableAsrScoring && asrRef.current.isSupported()) {
+      if (useApiAsr) {
+        setAsrMode('api');
+      } else if (cfg.enableAsrScoring && asrRef.current.isSupported()) {
         asrRef.current.start({
           lang: unit.lang,
           silenceTimeoutMs: options.silenceAutoFinalize ? 2000 : undefined,
@@ -239,6 +427,7 @@ export const App: React.FC = () => {
       setMicLevel(0);
       setSourceProgress(0);
       setUserProgress(0);
+      setLastAutoCapturedWords([]);
 
       const list = unitsOverride ?? stateRef.current.units;
       const unit = list[index];
@@ -246,8 +435,10 @@ export const App: React.FC = () => {
 
       const cfg = settingsRef.current;
 
-      // Prepare Chrome on-device ASR cleanly inside user interaction turn
-      if (cfg.enableAsrScoring && asrRef.current.isSupported()) {
+      // Prepare ASR mode cleanly inside user interaction turn
+      if (cfg.enableAsrScoring && isApiAsrConfigured(cfg)) {
+        setAsrMode('api');
+      } else if (cfg.enableAsrScoring && asrRef.current.isSupported()) {
         void asrRef.current.prepare(unit.lang, cfg.preferOnDeviceAsr).then((m) => setAsrMode(m));
       } else {
         setAsrMode('off');
@@ -256,9 +447,26 @@ export const App: React.FC = () => {
       let resolvedAudio = unit.audio;
       let ttsBlob: Blob | undefined;
 
-      // If non-YouTube unit needs TTS synthesis (first play or provider changed)
+      // If non-YouTube unit needs TTS synthesis (first play OR user switched model/voice/provider)
       if (unit.audio.kind !== 'youtube-segment') {
-        if (unit.audio.kind === 'tts-blob') {
+        const expectedVoice =
+          cfg.ttsProvider === 'google-cloud'
+            ? cfg.googleCloud.voice
+            : cfg.ttsProvider === 'gemini'
+              ? cfg.gemini.voice
+              : cfg.ttsProvider === 'openai-compat'
+                ? cfg.openaiCompat.voice
+                : cfg.ttsProvider === 'azure'
+                  ? cfg.azure.voice
+                  : cfg.ttsProvider === 'elevenlabs'
+                    ? cfg.elevenlabs.voiceId
+                    : '';
+
+        if (
+          unit.audio.kind === 'tts-blob' &&
+          unit.audio.provider === cfg.ttsProvider &&
+          unit.audio.voice === expectedVoice
+        ) {
           const cached = await getCachedTts(unit.audio.cacheKey);
           if (cached) {
             ttsBlob = cached.blob;
@@ -299,9 +507,10 @@ export const App: React.FC = () => {
         }, 380);
       }
 
-      // Case A: Native YouTube segment via rVFC/rAF
+      // Case A: Native YouTube segment via rVFC/rAF (with adaptive lead-in + tail padding)
       if (resolvedAudio.kind === 'youtube-segment') {
-        const durMs = Math.max(400, resolvedAudio.endMs - resolvedAudio.startMs);
+        const padded = resolveYoutubePlaybackWindow(resolvedAudio, cfg.segmentTailBufferMs);
+        const durMs = Math.max(400, padded.endMs - padded.startMs);
         const started = performance.now();
         const tick = () => {
           if (stateRef.current.phase !== 'playing_source') return;
@@ -314,8 +523,8 @@ export const App: React.FC = () => {
         await chrome.runtime.sendMessage({
           type: 'SHADOLO_YT_PLAY_SEGMENT',
           tabId: resolvedAudio.tabId,
-          startMs: resolvedAudio.startMs,
-          endMs: resolvedAudio.endMs,
+          startMs: padded.startMs,
+          endMs: padded.endMs,
           rate: cfg.playbackRate,
         } satisfies RuntimeMessage);
         return;
@@ -403,12 +612,16 @@ export const App: React.FC = () => {
     setSourceProgress(0);
 
     if (unit.audio.kind === 'youtube-segment') {
-      const durMs = Math.max(400, unit.audio.endMs - unit.audio.startMs);
+      const padded = resolveYoutubePlaybackWindow(
+        unit.audio,
+        settingsRef.current.segmentTailBufferMs,
+      );
+      const durMs = Math.max(400, padded.endMs - padded.startMs);
       await chrome.runtime.sendMessage({
         type: 'SHADOLO_YT_PLAY_SEGMENT',
         tabId: unit.audio.tabId,
-        startMs: unit.audio.startMs,
-        endMs: unit.audio.endMs,
+        startMs: padded.startMs,
+        endMs: padded.endMs,
         rate: settingsRef.current.playbackRate,
       } satisfies RuntimeMessage);
       await new Promise<void>((r) =>
@@ -465,14 +678,26 @@ export const App: React.FC = () => {
 
   // --- Load Incoming Payload (YouTube / Selection / Article) ---
   const loadIncomingPayload = useCallback(
-    async (payload: IncomingContentPayload) => {
+    async (
+      payload: IncomingContentPayload,
+      options?: {
+        keepSettingsOpen?: boolean;
+        autoPlay?: boolean;
+        resumeAtMs?: number;
+        chunkingPreset?: UserSettings['chunkingPreset'];
+      },
+    ) => {
       stopAllAudio();
       recorderRef.current.abort();
       asrRef.current.abort();
-      setSettingsOpen(false);
-      setTab('practice');
+      if (!options?.keepSettingsOpen) {
+        setSettingsOpen(false);
+        setTab('practice');
+      }
       activeTabIdRef.current = payload.tabId;
+      lastPayloadRef.current = payload;
 
+      const chunkPreset = options?.chunkingPreset ?? settingsRef.current.chunkingPreset;
       const sessionId = `${payload.sourceKind}:${payload.sourceUrl}`;
       let units: ShadowUnit[] = [];
 
@@ -480,7 +705,7 @@ export const App: React.FC = () => {
         const lang = mapCaptionLangToBcp47(payload.activeTrackLang || settingsRef.current.defaultLang);
         setTracks(payload.tracks ?? []);
         setActiveTrackCode(payload.activeTrackLang || payload.tracks?.[0]?.languageCode || '');
-        const sentences = mergeSegmentsIntoSentences(payload.segments, lang);
+        const sentences = mergeSegmentsIntoSentences(payload.segments, lang, chunkPreset);
         units = sentences.map((s, idx) => ({
           id: `${sessionId}#${idx}`,
           sessionId,
@@ -497,26 +722,33 @@ export const App: React.FC = () => {
             startMs: s.startMs,
             endMs: s.endMs,
             trackLang: lang,
+            interpolatedStart: s.interpolatedStart,
+            interpolatedEnd: s.interpolatedEnd,
           },
         }));
       } else if (payload.rawText) {
         setTracks([]);
         setActiveTrackCode('');
-        const detectedLang = mapCaptionLangToBcp47(
-          payload.lang || detectLanguageFromText(payload.rawText, settingsRef.current.defaultLang),
+        const pageFallbackLang = mapCaptionLangToBcp47(
+          detectLanguageFromText(payload.rawText, payload.lang || settingsRef.current.defaultLang),
         );
-        const sentences = splitTextIntoSentences(payload.rawText, detectedLang);
-        units = sentences.map((text, idx) => ({
-          id: `${sessionId}#${idx}`,
-          sessionId,
-          index: idx,
-          text,
-          lang: detectedLang,
-          sourceKind: payload.sourceKind,
-          sourceUrl: payload.sourceUrl,
-          sourceTitle: payload.sourceTitle,
-          audio: { kind: 'speech-synthesis', lang: detectedLang },
-        }));
+        const sentences = splitTextIntoSentences(payload.rawText, pageFallbackLang, chunkPreset);
+        units = sentences.map((text, idx) => {
+          const sentenceLang = mapCaptionLangToBcp47(
+            detectLanguageFromText(text, pageFallbackLang),
+          );
+          return {
+            id: `${sessionId}#${idx}`,
+            sessionId,
+            index: idx,
+            text,
+            lang: sentenceLang,
+            sourceKind: payload.sourceKind,
+            sourceUrl: payload.sourceUrl,
+            sourceTitle: payload.sourceTitle,
+            audio: { kind: 'speech-synthesis', lang: sentenceLang },
+          };
+        });
       }
 
       if (units.length === 0) {
@@ -524,16 +756,24 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Check IndexedDB for saved resume index (or YouTube current playback position)
+      // Check IndexedDB for saved resume index (or explicit resume timestamp / YouTube current time)
       let startIndex = 0;
-      const savedProgress = await getSessionProgressByUrl(payload.sourceUrl);
-      if (savedProgress && savedProgress.currentIndex < units.length && payload.sourceKind !== 'selection') {
-        startIndex = savedProgress.currentIndex;
-      } else if (payload.sourceKind === 'youtube' && payload.startTimeMs && payload.startTimeMs > 1000) {
+      const resumeMs = options?.resumeAtMs ?? payload.startTimeMs;
+      if (options?.resumeAtMs !== undefined && payload.sourceKind === 'youtube') {
         const found = units.findIndex(
-          (u) => u.audio.kind === 'youtube-segment' && u.audio.endMs > payload.startTimeMs!,
+          (u) => u.audio.kind === 'youtube-segment' && u.audio.endMs > options.resumeAtMs!,
         );
         if (found >= 0) startIndex = found;
+      } else {
+        const savedProgress = await getSessionProgressByUrl(payload.sourceUrl);
+        if (savedProgress && savedProgress.currentIndex < units.length && payload.sourceKind !== 'selection') {
+          startIndex = savedProgress.currentIndex;
+        } else if (payload.sourceKind === 'youtube' && resumeMs && resumeMs > 1000) {
+          const found = units.findIndex(
+            (u) => u.audio.kind === 'youtube-segment' && u.audio.endMs > resumeMs,
+          );
+          if (found >= 0) startIndex = found;
+        }
       }
 
       dispatch({
@@ -547,7 +787,9 @@ export const App: React.FC = () => {
       toast.success(
         `Loaded ${units.length} sentence${units.length > 1 ? 's' : ''} (${payload.sourceKind === 'youtube' ? 'YouTube' : payload.sourceKind})`,
       );
-      void playUnitAtIndex(startIndex, units);
+      if (options?.autoPlay !== false) {
+        void playUnitAtIndex(startIndex, units);
+      }
     },
     [playUnitAtIndex, stopAllAudio],
   );
@@ -590,7 +832,12 @@ export const App: React.FC = () => {
       }
     })();
 
+    const unsubscribeSettings = onSettingsChanged((next) => {
+      setSettings(next);
+    });
+
     return () => {
+      unsubscribeSettings();
       stopAllAudio();
       recorderRef.current.releaseMic();
       asrRef.current.abort();
@@ -864,11 +1111,144 @@ export const App: React.FC = () => {
     void playUnitAtIndex(0, units);
   };
 
+  // --- Mistake Notebook Actions (Single-word TTS, Pin/Remove, Ignore, Contextual/Word Drill, TSV Export) ---
+  const handleSpeakWord = useCallback(async (rawWord: string, lang: string) => {
+    const word = normalizeMistakeWord(rawWord) || rawWord.trim();
+    if (!word) return;
+    wordPreviewPlayerRef.current.stop();
+    const cfg = settingsRef.current;
+
+    if (cfg.ttsProvider !== 'web-speech') {
+      try {
+        const res = await synthesizeSentenceAudio(word, lang, cfg);
+        if (res.blob) {
+          await wordPreviewPlayerRef.current.playBlob(res.blob, { rate: 0.92 });
+          void refreshVaultAndStats();
+          return;
+        }
+      } catch {
+        // Fallback smoothly to browser speechSynthesis
+      }
+    }
+    const { promise } = speakWithBrowserSynthesis(word, lang, 0.9);
+    await promise.catch(() => {});
+  }, [refreshVaultAndStats]);
+
+  const handleToggleMistakeWord = useCallback(
+    async (rawWord: string, lang: string, matchedSpoken?: string) => {
+      const id = buildMistakeId(rawWord, lang);
+      if (id.endsWith(':')) return;
+      const existing = mistakeWordsMap.get(id);
+      if (existing?.status === 'active') {
+        await deleteMistakeWord(id);
+        await refreshVaultAndStats();
+        toast(settingsRef.current.uiLocale === 'en' ? `Removed "${existing.word}"` : `已移出错词本：${existing.word}`);
+        return;
+      }
+
+      const unit = stateRef.current.units[stateRef.current.currentIndex];
+      const entry = buildManualMistakeEntry({
+        word: rawWord,
+        lang,
+        contextSentence: unit?.text || '',
+        sourceTitle: unit?.sourceTitle || 'Manual',
+        sourceUrl: unit?.sourceUrl || '',
+        lastSpoken: matchedSpoken,
+        existing,
+      });
+      await upsertMistakeWord(entry);
+      await refreshVaultAndStats();
+      toast.success(
+        settingsRef.current.uiLocale === 'en'
+          ? `Added "${entry.word}" to Mistakes`
+          : `已加入错词本：${entry.word}`,
+      );
+    },
+    [mistakeWordsMap, refreshVaultAndStats],
+  );
+
+  const handleIgnoreMistakeWord = useCallback(
+    async (rawWord: string, lang: string) => {
+      const id = buildMistakeId(rawWord, lang);
+      if (id.endsWith(':')) return;
+      const existing = mistakeWordsMap.get(id);
+      if (existing) {
+        await setMistakeWordStatus(id, 'ignored');
+      } else {
+        const entry = buildManualMistakeEntry({
+          word: rawWord,
+          lang,
+          contextSentence: '',
+          sourceTitle: '',
+          sourceUrl: '',
+        });
+        await upsertMistakeWord({ ...entry, status: 'ignored' });
+      }
+      await refreshVaultAndStats();
+      toast(
+        settingsRef.current.uiLocale === 'en'
+          ? `Ignored "${normalizeMistakeWord(rawWord)}"`
+          : `已永久忽略：${normalizeMistakeWord(rawWord)}`,
+      );
+    },
+    [mistakeWordsMap, refreshVaultAndStats],
+  );
+
+  const handleDrillMistakes = useCallback(
+    (entries: MistakeWordEntry[], mode: 'context' | 'word') => {
+      if (entries.length === 0) return;
+      stopAllAudio();
+      const units: ShadowUnit[] = entries.map((entry, idx) => ({
+        id: `mistake:${mode}:${entry.id}:${idx}`,
+        sessionId: `mistake:drill:${mode}`,
+        index: idx,
+        text: mode === 'word' ? entry.word : entry.contextSentence || entry.word,
+        lang: entry.lang || settingsRef.current.defaultLang,
+        sourceKind: 'vault',
+        sourceUrl: entry.sourceUrl || 'shadolo://mistakes',
+        sourceTitle:
+          mode === 'word'
+            ? `Mistake Word · ${entry.word}`
+            : entry.sourceTitle || `Mistake Context · ${entry.word}`,
+        audio: { kind: 'speech-synthesis', lang: entry.lang || settingsRef.current.defaultLang },
+        focusWord: entry.word,
+      }));
+      setTracks([]);
+      lastPayloadRef.current = null;
+      dispatch({
+        type: 'LOAD_SESSION',
+        sessionId: `mistake:drill:${mode}`,
+        units,
+        startIndex: 0,
+        blindDefault: settingsRef.current.blindMaskDefault,
+      });
+      setTab('practice');
+      void playUnitAtIndex(0, units);
+    },
+    [playUnitAtIndex, stopAllAudio],
+  );
+
+  const handleExportMistakesTsv = useCallback(async (entries: MistakeWordEntry[]) => {
+    if (entries.length === 0) return;
+    const tsv = formatMistakesAsTsv(entries);
+    try {
+      await navigator.clipboard.writeText(tsv);
+      toast.success(
+        settingsRef.current.uiLocale === 'en'
+          ? `Copied ${entries.length} mistake words (Anki TSV)`
+          : `已复制 ${entries.length} 条错词（支持直接粘贴导入 Anki）`,
+      );
+    } catch {
+      toast.error('Clipboard permission denied.');
+    }
+  }, []);
+
   return (
     <Tooltip.Provider delayDuration={400} skipDelayDuration={300}>
       <div className="flex h-[100dvh] w-full flex-col overflow-hidden">
         <Toaster
           position="top-center"
+          offset={54}
           toastOptions={{
             style: {
               background: 'var(--bg-surface)',
@@ -884,11 +1264,35 @@ export const App: React.FC = () => {
             settings={settings}
             storageStats={storageStats}
             asrLocalReady={asrMode === 'local'}
-            onUpdateSettings={updateSettingsPersisted}
+            onUpdateSettings={(next) => {
+              const prevPreset = settingsRef.current.chunkingPreset;
+              settingsRef.current = next;
+              updateSettingsPersisted(next);
+              if (next.chunkingPreset !== prevPreset && lastPayloadRef.current) {
+                const cur = stateRef.current.units[stateRef.current.currentIndex];
+                const resumeAtMs =
+                  cur?.audio.kind === 'youtube-segment' ? cur.audio.startMs : undefined;
+                void loadIncomingPayload(lastPayloadRef.current, {
+                  keepSettingsOpen: true,
+                  autoPlay: false,
+                  resumeAtMs,
+                  chunkingPreset: next.chunkingPreset,
+                });
+              }
+            }}
+            onOpenGuide={openBuiltInGuide}
+            onOpenMicSetup={openMicSetupPage}
+            micPermission={micPermission}
             onClearTtsCache={async () => {
               await clearTtsCache();
               await refreshVaultAndStats();
-              toast.success('TTS audio cache cleared');
+              toast.success(
+                settings.uiLocale === 'en'
+                  ? 'TTS audio cache cleared'
+                  : settings.uiLocale === 'zh'
+                    ? '已清空 TTS 音频缓存'
+                    : '已清空 TTS 缓存 · Cache cleared',
+              );
             }}
             onBack={() => setSettingsOpen(false)}
           />
@@ -896,13 +1300,13 @@ export const App: React.FC = () => {
           <>
             {/* Unified Pinned 48px Header */}
             <header
-              className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3.5"
+              className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b px-3"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-subtle)',
               }}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5">
                 <svg
                   className="h-4 w-4 shrink-0"
                   style={{ color: 'var(--accent-source)' }}
@@ -915,13 +1319,13 @@ export const App: React.FC = () => {
                 >
                   <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" />
                 </svg>
-                <span className="text-[14.5px] font-semibold tracking-tight">Shadolo</span>
+                <span className="text-[14px] font-semibold tracking-tight">Shadolo</span>
               </div>
 
               {/* Consistent Segmented Tabs across all views */}
               <nav
                 aria-label="Workspace sections"
-                className="inline-flex rounded-full border p-0.5 text-[12px] font-medium"
+                className="inline-flex rounded-full border p-0.5 text-[11.5px] font-medium"
                 style={{
                   backgroundColor: 'var(--bg-subtle)',
                   borderColor: 'var(--border-subtle)',
@@ -929,9 +1333,9 @@ export const App: React.FC = () => {
               >
                 {(
                   [
-                    { id: 'practice', label: 'Practice' },
-                    { id: 'queue', label: 'Queue' },
-                    { id: 'vault', label: 'Vault' },
+                    { id: 'practice', label: t(settings.uiLocale, 'tabPractice') },
+                    { id: 'queue', label: t(settings.uiLocale, 'tabQueue') },
+                    { id: 'vault', label: t(settings.uiLocale, 'tabVault') },
                   ] as const
                 ).map((item) => {
                   const active = tab === item.id;
@@ -940,7 +1344,7 @@ export const App: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => setTab(item.id)}
-                      className="rounded-full px-3 py-1"
+                      className="rounded-full px-2.5 py-1 whitespace-nowrap"
                       style={{
                         backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
                         color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -952,20 +1356,164 @@ export const App: React.FC = () => {
                 })}
               </nav>
 
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                aria-label="Open settings"
-                className="tactile-btn hover-surface inline-flex h-8 w-8 items-center justify-center rounded-lg"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <Settings className="h-4 w-4" strokeWidth={1.8} />
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                {/* 1-click zh / en / bilingual mode cycle pill */}
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idx = LOCALE_STEPS.indexOf(settings.uiLocale);
+                        const nextLocale = LOCALE_STEPS[(idx + 1) % LOCALE_STEPS.length] ?? 'bilingual';
+                        updateSettingsPersisted({ ...settings, uiLocale: nextLocale });
+                      }}
+                      aria-label="Switch interface language mode"
+                      className="tactile-btn hover-surface font-mono-tabular inline-flex h-7 items-center justify-center rounded-lg border px-1.5 text-[10.5px] font-medium"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {settings.uiLocale === 'zh' ? '中' : settings.uiLocale === 'en' ? 'EN' : '中英'}
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content
+                      sideOffset={6}
+                      className="radix-pop-content z-50 rounded-md px-2 py-1 text-[11px] shadow-md"
+                      style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
+                    >
+                      {t(settings.uiLocale, 'uiLocaleLabel')}: 中 / EN / 中英
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+
+                {/* Persistent 1-click Microphone Test & Device Picker trigger */}
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      onClick={openMicSetupPage}
+                      aria-label={t(settings.uiLocale, 'micSettingsTitle')}
+                      className="tactile-btn hover-surface relative inline-flex h-7 w-7 items-center justify-center rounded-lg"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Mic className="h-4 w-4" strokeWidth={1.8} />
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full"
+                        style={{
+                          backgroundColor:
+                            micPermission === 'granted'
+                              ? 'var(--semantic-correct)'
+                              : 'var(--semantic-close)',
+                        }}
+                      />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content
+                      sideOffset={6}
+                      className="radix-pop-content z-50 rounded-md px-2 py-1 text-[11px] shadow-md"
+                      style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
+                    >
+                      {t(settings.uiLocale, 'micSettingsTitle')}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+
+                {/* Built-in Documentation Guide trigger */}
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      onClick={openBuiltInGuide}
+                      aria-label={t(settings.uiLocale, 'openGuide')}
+                      className="tactile-btn hover-surface inline-flex h-7 w-7 items-center justify-center rounded-lg"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <BookOpen className="h-4 w-4" strokeWidth={1.8} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content
+                      sideOffset={6}
+                      className="radix-pop-content z-50 rounded-md px-2 py-1 text-[11px] shadow-md"
+                      style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
+                    >
+                      {t(settings.uiLocale, 'openGuide')}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      aria-label={t(settings.uiLocale, 'openSettings')}
+                      className="tactile-btn hover-surface inline-flex h-7 w-7 items-center justify-center rounded-lg"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Settings className="h-4 w-4" strokeWidth={1.8} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content
+                      sideOffset={6}
+                      className="radix-pop-content z-50 rounded-md px-2 py-1 text-[11px] shadow-md"
+                      style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
+                    >
+                      {t(settings.uiLocale, 'openSettings')}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              </div>
             </header>
+
+            {/* Auto-detected Microphone Setup Banner (Chrome Side Panel cannot trigger native mic prompt) */}
+            {(micPermission === 'prompt' || micPermission === 'denied') && (
+              <div
+                className="flex shrink-0 items-center justify-between gap-2.5 border-b px-3.5 py-2.5"
+                style={{
+                  backgroundColor: 'var(--semantic-close-soft)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div className="flex min-w-0 items-start gap-2">
+                  <Mic
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                    style={{ color: 'var(--semantic-close)' }}
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-[12px] font-semibold">
+                      {t(settings.uiLocale, 'micSetupBannerTitle')}
+                    </div>
+                    <div className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                      {t(settings.uiLocale, 'micSetupBannerDesc')}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={openMicSetupPage}
+                  className="tactile-btn shrink-0 rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--text-primary)',
+                    color: 'var(--bg-canvas)',
+                  }}
+                >
+                  {t(settings.uiLocale, 'micSetupBtn')}
+                </button>
+              </div>
+            )}
 
             {/* Active Workspace View */}
             {tab === 'practice' && (
               <PracticeStage
+                locale={settings.uiLocale}
+                settings={settings}
                 state={state}
                 currentUnit={currentUnit}
                 tracks={tracks}
@@ -980,6 +1528,8 @@ export const App: React.FC = () => {
                 userRecordingDurationMs={latestRecording?.durationMs ?? 0}
                 asrMode={asrMode}
                 isBookmarked={isCurrentBookmarked}
+                mistakeWordsMap={mistakeWordsMap}
+                lastAutoCapturedWords={lastAutoCapturedWords}
                 onCaptureActiveTab={handleCaptureActiveTab}
                 onStartQuickText={(text) => {
                   void loadIncomingPayload({
@@ -991,8 +1541,54 @@ export const App: React.FC = () => {
                   });
                 }}
                 onSelectTrack={(langCode) => void handleSelectYouTubeTrack(langCode)}
+                onSelectVoicePreset={(model, voice) => {
+                  const provider = settingsRef.current.ttsProvider;
+                  const next: UserSettings =
+                    provider === 'google-cloud'
+                      ? {
+                          ...settingsRef.current,
+                          ttsProvider: 'google-cloud',
+                          googleCloud: {
+                            ...settingsRef.current.googleCloud,
+                            voice,
+                          },
+                        }
+                      : provider === 'gemini'
+                        ? {
+                            ...settingsRef.current,
+                            ttsProvider: 'gemini',
+                            gemini: {
+                              ...settingsRef.current.gemini,
+                              model,
+                              voice,
+                            },
+                          }
+                        : {
+                            ...settingsRef.current,
+                            ttsProvider: 'openai-compat',
+                            openaiCompat: {
+                              ...settingsRef.current.openaiCompat,
+                              model,
+                              voice,
+                            },
+                          };
+                  settingsRef.current = next;
+                  updateSettingsPersisted(next);
+                  if (stateRef.current.units.length > 0) {
+                    void playUnitAtIndex(stateRef.current.currentIndex);
+                  }
+                }}
                 onToggleBlind={() => dispatch({ type: 'TOGGLE_BLIND' })}
                 onToggleBookmark={() => void handleToggleBookmark()}
+                onSpeakWord={(word, lang) => void handleSpeakWord(word, lang)}
+                onToggleMistakeWord={(word, lang, spoken) =>
+                  void handleToggleMistakeWord(word, lang, spoken)
+                }
+                onIgnoreMistakeWord={(word, lang) => void handleIgnoreMistakeWord(word, lang)}
+                onOpenMistakesTab={() => {
+                  setVaultSubTab('words');
+                  setTab('vault');
+                }}
                 onReplay={() => void playUnitAtIndex(state.currentIndex)}
                 onToggleRecord={handleToggleRecord}
                 onPlayOriginalOnly={() => void playOriginalOnly()}
@@ -1028,11 +1624,14 @@ export const App: React.FC = () => {
                   updateSettingsPersisted({ ...settings, autoAdvance: enabled });
                 }}
                 onOpenSettings={() => setSettingsOpen(true)}
+                onOpenGuide={openBuiltInGuide}
+                onOpenMicSetup={openMicSetupPage}
               />
             )}
 
             {tab === 'queue' && (
               <QueueView
+                locale={settings.uiLocale}
                 units={state.units}
                 currentIndex={state.currentIndex}
                 scoresByIndex={state.scoresByIndex}
@@ -1045,7 +1644,10 @@ export const App: React.FC = () => {
 
             {tab === 'vault' && (
               <VaultView
+                locale={settings.uiLocale}
+                initialSubTab={vaultSubTab}
                 cards={savedCards}
+                mistakes={mistakeWords}
                 recordingBytes={storageStats.recordingBytes}
                 onPlayCard={async (card) => {
                   if (!card.recordingId) return;
@@ -1063,6 +1665,17 @@ export const App: React.FC = () => {
                   toast('Removed from Vault');
                 }}
                 onDrillAll={handleDrillVaultCards}
+                onSpeakWord={(word, lang) => void handleSpeakWord(word, lang)}
+                onDrillMistakes={handleDrillMistakes}
+                onSetMistakeStatus={async (id: string, status: MistakeStatus) => {
+                  await setMistakeWordStatus(id, status);
+                  await refreshVaultAndStats();
+                }}
+                onDeleteMistake={async (id: string) => {
+                  await deleteMistakeWord(id);
+                  await refreshVaultAndStats();
+                }}
+                onExportMistakesTsv={(entries) => void handleExportMistakesTsv(entries)}
               />
             )}
           </>

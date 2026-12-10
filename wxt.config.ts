@@ -13,7 +13,7 @@ export default defineConfig({
       'Turn any YouTube video or web article into a calm, keyboard-first shadowing studio.',
     version: '0.1.0',
     permissions: ['activeTab', 'sidePanel', 'contextMenus', 'storage', 'scripting'],
-    host_permissions: ['*://*.youtube.com/*'],
+    host_permissions: ['http://*/*', 'https://*/*'],
     action: {
       default_title: 'Open Shadolo Studio',
     },

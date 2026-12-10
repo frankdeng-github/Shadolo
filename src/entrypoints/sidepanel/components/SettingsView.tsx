@@ -4,15 +4,35 @@ import * as Select from '@radix-ui/react-select';
 import * as Switch from '@radix-ui/react-switch';
 import {
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
+  ExternalLink,
   Eye,
   EyeOff,
   Loader2,
+  Mic,
   Trash2,
   Volume2,
 } from 'lucide-react';
-import type { ThemePreference, TtsProviderId, UserSettings } from '../../../core/types';
+import type {
+  AsrProviderId,
+  ChunkingPreset,
+  MistakeCaptureMode,
+  ThemePreference,
+  TtsProviderId,
+  UiLocale,
+  UserSettings,
+} from '../../../core/types';
+import { t } from '../../../core/i18n';
+import {
+  GEMINI_TTS_MODELS,
+  GEMINI_VOICES,
+  GOOGLE_CLOUD_VOICES,
+  isSiliconFlowEndpoint,
+  SILICONFLOW_TTS_MODELS,
+  SILICONFLOW_VOICES,
+} from '../../../tts/voice-presets';
 import type { StorageStats } from '../../../storage/db';
 import { testTtsProvider } from '../../../tts/providers';
 import { AudioClipPlayer } from '../../../audio/waveform';
@@ -22,7 +42,10 @@ interface SettingsViewProps {
   settings: UserSettings;
   storageStats: StorageStats;
   asrLocalReady: boolean;
+  micPermission: 'checking' | 'granted' | 'prompt' | 'denied';
   onUpdateSettings: (next: UserSettings) => void;
+  onOpenGuide: () => void;
+  onOpenMicSetup: () => void;
   onClearTtsCache: () => Promise<void>;
   onBack: () => void;
 }
@@ -43,23 +66,26 @@ const LANGUAGES = [
   { value: 'ar-SA', label: 'Arabic (ar-SA)' },
 ];
 
-const SHORTCUTS = [
-  { key: 'Space', desc: 'Record / Stop / Retry' },
-  { key: 'Shift+Space', desc: 'Push-to-Talk (hold)' },
-  { key: 'R', desc: 'Replay original' },
-  { key: 'A', desc: 'Compare A → B' },
-  { key: 'B', desc: 'Blind listen mask' },
-  { key: 'N', desc: 'Next sentence' },
-];
-
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   storageStats,
   asrLocalReady,
+  micPermission,
   onUpdateSettings,
+  onOpenGuide,
+  onOpenMicSetup,
   onClearTtsCache,
   onBack,
 }) => {
+  const locale = settings.uiLocale;
+  const localizedShortcuts = [
+    { key: 'Space', desc: t(locale, 'scRecord') },
+    { key: 'Shift+Space', desc: t(locale, 'scPtt') },
+    { key: 'R', desc: t(locale, 'scReplay') },
+    { key: 'A', desc: t(locale, 'scCompare') },
+    { key: 'B', desc: t(locale, 'scBlind') },
+    { key: 'N', desc: t(locale, 'scNext') },
+  ];
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testLatencyMs, setTestLatencyMs] = useState<number | null>(null);
@@ -98,12 +124,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back to practice"
+            aria-label={t(locale, 'backToPractice')}
             className="tactile-btn hover-surface inline-flex h-8 w-8 items-center justify-center rounded-lg"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
-          <h1 className="text-[14.5px] font-semibold tracking-tight">Settings</h1>
+          <h1 className="text-[14.5px] font-semibold tracking-tight">{t(locale, 'settingsTitle')}</h1>
         </div>
         <span
           className="font-mono-tabular rounded-md px-2 py-0.5 text-[11px]"
@@ -115,13 +141,155 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Scrollable Sections */}
       <div className="studio-scroll flex-1 space-y-5 overflow-y-auto px-3.5 py-4">
+        {/* Section 0: Interface Language (中 / EN / 中英) & Built-in Illustrated Guide */}
+        <section className="space-y-2">
+          <h2
+            className="font-mono-tabular px-1 text-[11px] font-semibold uppercase tracking-wider"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {t(locale, 'secInterfaceAndGuide')}
+          </h2>
+
+          <div
+            className="divide-y divide-[var(--border-subtle)] rounded-xl border"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-3 p-3.5">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium">{t(locale, 'uiLocaleLabel')}</div>
+                <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  {t(locale, 'uiLocaleDesc')}
+                </div>
+              </div>
+              <div
+                className="inline-flex shrink-0 rounded-lg border p-0.5 text-[11.5px] font-medium"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+                role="group"
+                aria-label="Interface language mode"
+              >
+                {(
+                  [
+                    { id: 'zh', label: '中文' },
+                    { id: 'en', label: 'EN' },
+                    { id: 'bilingual', label: '中英' },
+                  ] as Array<{ id: UiLocale; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ ...settings, uiLocale: item.id })}
+                    className="rounded-md px-2.5 py-1"
+                    style={{
+                      backgroundColor: settings.uiLocale === item.id ? 'var(--bg-surface)' : 'transparent',
+                      color: settings.uiLocale === item.id ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 p-3.5">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span
+                  className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                  style={{ backgroundColor: 'var(--accent-source-soft)', color: 'var(--accent-source)' }}
+                >
+                  <BookOpen className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium">{t(locale, 'guideCardTitle')}</div>
+                  <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                    {t(locale, 'guideCardDesc')}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenGuide}
+                className="tactile-btn inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium"
+                style={{
+                  backgroundColor: 'var(--text-primary)',
+                  color: 'var(--bg-canvas)',
+                }}
+              >
+                <span>{t(locale, 'openBtn')}</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </div>
+
+            {/* Microphone Device Setup & Hardware Test Row (pinned at top of Settings for instant discovery) */}
+            <div className="flex items-center justify-between gap-3 p-3.5">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span
+                  className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                  style={{
+                    backgroundColor:
+                      micPermission === 'granted'
+                        ? 'var(--semantic-correct-soft)'
+                        : 'var(--semantic-close-soft)',
+                    color:
+                      micPermission === 'granted'
+                        ? 'var(--semantic-correct)'
+                        : 'var(--semantic-close)',
+                  }}
+                >
+                  <Mic className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[13px] font-medium">{t(locale, 'micSettingsTitle')}</span>
+                    <span
+                      className="font-mono-tabular rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+                      style={{
+                        backgroundColor:
+                          micPermission === 'granted'
+                            ? 'var(--semantic-correct-soft)'
+                            : 'var(--semantic-close-soft)',
+                        color:
+                          micPermission === 'granted'
+                            ? 'var(--semantic-correct)'
+                            : 'var(--semantic-close)',
+                      }}
+                    >
+                      {micPermission === 'granted'
+                        ? locale === 'en'
+                          ? 'Granted'
+                          : '已授权'
+                        : locale === 'en'
+                          ? 'Needs Setup'
+                          : '待检测'}
+                    </span>
+                  </div>
+                  <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                    {t(locale, 'micSettingsDesc')}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenMicSetup}
+                className="tactile-btn hover-surface inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium"
+                style={{ borderColor: 'var(--border-strong)' }}
+              >
+                <span>{t(locale, 'micSetupBtn')}</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        </section>
+
         {/* Section 1: Speech Synthesis */}
         <section className="space-y-2">
           <h2
             className="font-mono-tabular px-1 text-[11px] font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-secondary)' }}
           >
-            Speech Synthesis (Articles)
+            {t(locale, 'secTts')}
           </h2>
 
           <div
@@ -140,10 +308,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               {(
                 [
-                  { id: 'web-speech', title: 'Browser Built-in', sub: 'Free · No Waveform' },
-                  { id: 'openai-compat', title: 'OpenAI / Compatible', sub: 'Audio Blob + Cache' },
+                  { id: 'google-cloud', title: 'Google Cloud TTS', sub: 'Chirp 3 HD · 1M Free/mo' },
+                  { id: 'gemini', title: 'Google Gemini TTS', sub: 'Native 24kHz · Express/AI Studio' },
+                  { id: 'openai-compat', title: 'OpenAI / Compatible', sub: 'SiliconFlow · Local Proxy' },
                   { id: 'azure', title: 'Azure Speech', sub: 'Neural SSML' },
                   { id: 'elevenlabs', title: 'ElevenLabs', sub: 'Multilingual v2' },
+                  { id: 'web-speech', title: 'Browser Built-in', sub: 'Free · No Waveform' },
                 ] as const
               ).map((item) => {
                 const selected = settings.ttsProvider === item.id;
@@ -190,9 +360,216 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               })}
             </RadioGroup.Root>
 
+            {/* Google Cloud Text-to-Speech (Chirp 3: HD + Neural2, 1M free chars/mo) */}
+            {settings.ttsProvider === 'google-cloud' && (
+              <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  Google Cloud TTS (Chirp 3: HD / Neural2) · 1M free chars/mo · Auto EN/ZH/JA
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium">Google Cloud API Key</label>
+                  <div className="relative">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      value={settings.googleCloud.apiKey}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          ...settings,
+                          googleCloud: { ...settings.googleCloud, apiKey: e.target.value },
+                        })
+                      }
+                      placeholder="AIzaSy…"
+                      className="font-mono-tabular h-9 w-full rounded-lg border pl-2.5 pr-9 text-[12px]"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((v) => !v)}
+                      aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {t(locale, 'voicePickerLabel')} (Chirp 3: HD US / UK &amp; Neural2)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {GOOGLE_CLOUD_VOICES.map((v) => {
+                      const active = settings.googleCloud.voice === v.key;
+                      return (
+                        <button
+                          key={v.key}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              ...settings,
+                              googleCloud: { ...settings.googleCloud, voice: v.key },
+                            })
+                          }
+                          className="tactile-btn flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left"
+                          style={{
+                            backgroundColor: active ? 'var(--text-primary)' : 'var(--bg-canvas)',
+                            color: active ? 'var(--bg-canvas)' : 'var(--text-primary)',
+                            borderColor: active ? 'var(--text-primary)' : 'var(--border-subtle)',
+                          }}
+                        >
+                          <span className="text-[11.5px] font-semibold">{v.name}</span>
+                          <span className="text-[10px] opacity-75">
+                            {locale === 'en' ? v.roleEn : v.roleZh}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Google Gemini TTS Form (Vertex AI Express AQ. & AI Studio AIza keys) */}
+            {settings.ttsProvider === 'gemini' && (
+              <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  Google Gemini 2.5 Native TTS · Auto-supports Vertex Express (AQ.) &amp; AI Studio (AIza)
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium">Gemini API Key</label>
+                  <div className="relative">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      value={settings.gemini.apiKey}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          ...settings,
+                          gemini: { ...settings.gemini, apiKey: e.target.value },
+                        })
+                      }
+                      placeholder="AQ.… or AIza…"
+                      className="font-mono-tabular h-9 w-full rounded-lg border pl-2.5 pr-9 text-[12px]"
+                      style={{
+                        backgroundColor: 'var(--bg-canvas)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((v) => !v)}
+                      aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {GEMINI_TTS_MODELS.map((m) => {
+                    const active = settings.gemini.model === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            ...settings,
+                            gemini: { ...settings.gemini, model: m.id },
+                          })
+                        }
+                        className="tactile-btn rounded-lg border p-2 text-left"
+                        style={{
+                          backgroundColor: active ? 'var(--accent-source-soft)' : 'var(--bg-canvas)',
+                          borderColor: active ? 'var(--accent-source)' : 'var(--border-subtle)',
+                        }}
+                      >
+                        <div className="font-mono-tabular text-[11.5px] font-semibold">
+                          {m.shortName}
+                        </div>
+                        <div className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+                          {locale === 'en' ? m.descEn : m.descZh}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div>
+                  <div className="mb-1.5 text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {t(locale, 'voicePickerLabel')} (Native US / Multilingual)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {GEMINI_VOICES.map((v) => {
+                      const active = settings.gemini.voice === v.key;
+                      return (
+                        <button
+                          key={v.key}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              ...settings,
+                              gemini: { ...settings.gemini, voice: v.key },
+                            })
+                          }
+                          className="tactile-btn flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[11.5px]"
+                          style={{
+                            backgroundColor: active ? 'var(--text-primary)' : 'var(--bg-canvas)',
+                            color: active ? 'var(--bg-canvas)' : 'var(--text-primary)',
+                            borderColor: active ? 'var(--text-primary)' : 'var(--border-subtle)',
+                          }}
+                        >
+                          <span className="font-medium">{v.name}</span>
+                          <span className="text-[10.5px] opacity-75">
+                            {locale === 'en' ? v.roleEn.split(' ')[0] : v.roleZh}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* OpenAI / Compatible Form */}
             {settings.ttsProvider === 'openai-compat' && (
               <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                    OpenAI · SiliconFlow · Local Proxy
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        ttsProvider: 'openai-compat',
+                        openaiCompat: {
+                          ...settings.openaiCompat,
+                          baseUrl: 'https://api.siliconflow.cn/v1',
+                          model: 'FunAudioLLM/CosyVoice2-0.5B',
+                          voice: 'FunAudioLLM/CosyVoice2-0.5B:alex',
+                        },
+                      })
+                    }
+                    className="tactile-btn rounded-md border px-2 py-0.5 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--accent-source-soft)',
+                      borderColor: 'var(--accent-source)',
+                      color: 'var(--accent-source)',
+                    }}
+                  >
+                    {t(locale, 'sfPresetBtn')}
+                  </button>
+                </div>
+
                 <div>
                   <label className="mb-1 block text-[12px] font-medium">Base URL</label>
                   <input
@@ -204,7 +581,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         openaiCompat: { ...settings.openaiCompat, baseUrl: e.target.value },
                       })
                     }
-                    placeholder="https://api.openai.com/v1"
+                    placeholder="https://api.siliconflow.cn/v1"
                     className="font-mono-tabular h-9 w-full rounded-lg border px-2.5 text-[12px]"
                     style={{
                       backgroundColor: 'var(--bg-canvas)',
@@ -225,7 +602,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           openaiCompat: { ...settings.openaiCompat, apiKey: e.target.value },
                         })
                       }
-                      placeholder="sk-…"
+                      placeholder="sk-… / pk-…"
                       className="font-mono-tabular h-9 w-full rounded-lg border pl-2.5 pr-9 text-[12px]"
                       style={{
                         backgroundColor: 'var(--bg-canvas)',
@@ -256,7 +633,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           openaiCompat: { ...settings.openaiCompat, model: e.target.value },
                         })
                       }
-                      placeholder="gpt-4o-mini-tts"
+                      placeholder="FunAudioLLM/CosyVoice2-0.5B"
                       className="font-mono-tabular h-9 w-full rounded-lg border px-2.5 text-[12px]"
                       style={{
                         backgroundColor: 'var(--bg-canvas)',
@@ -275,7 +652,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           openaiCompat: { ...settings.openaiCompat, voice: e.target.value },
                         })
                       }
-                      placeholder="alloy"
+                      placeholder="FunAudioLLM/CosyVoice2-0.5B:anna"
                       className="font-mono-tabular h-9 w-full rounded-lg border px-2.5 text-[12px]"
                       style={{
                         backgroundColor: 'var(--bg-canvas)',
@@ -284,6 +661,78 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                   </div>
                 </div>
+
+                {(isSiliconFlowEndpoint(settings.openaiCompat.baseUrl) ||
+                  settings.openaiCompat.model.includes('CosyVoice2') ||
+                  settings.openaiCompat.model.includes('MOSS-TTSD')) && (
+                  <div className="space-y-2 pt-0.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {SILICONFLOW_TTS_MODELS.map((m) => {
+                        const active = settings.openaiCompat.model === m.id;
+                        const currentRole =
+                          settings.openaiCompat.voice.split(':').pop() || 'charles';
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                ...settings,
+                                openaiCompat: {
+                                  ...settings.openaiCompat,
+                                  model: m.id,
+                                  voice: `${m.id}:${currentRole}`,
+                                },
+                              })
+                            }
+                            className="tactile-btn rounded-lg border p-2 text-left"
+                            style={{
+                              backgroundColor: active ? 'var(--accent-source-soft)' : 'var(--bg-canvas)',
+                              borderColor: active ? 'var(--accent-source)' : 'var(--border-subtle)',
+                            }}
+                          >
+                            <div className="font-mono-tabular text-[11.5px] font-semibold">
+                              {m.shortName}
+                            </div>
+                            <div className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+                              {locale === 'en' ? m.descEn : m.descZh}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {SILICONFLOW_VOICES.map((v) => {
+                        const fullVoice = `${settings.openaiCompat.model}:${v.key}`;
+                        const active = settings.openaiCompat.voice === fullVoice;
+                        return (
+                          <button
+                            key={v.key}
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings({
+                                ...settings,
+                                openaiCompat: { ...settings.openaiCompat, voice: fullVoice },
+                              })
+                            }
+                            className="tactile-btn rounded-md border px-2 py-1 text-[11px]"
+                            style={{
+                              backgroundColor: active ? 'var(--text-primary)' : 'var(--bg-canvas)',
+                              color: active ? 'var(--bg-canvas)' : 'var(--text-secondary)',
+                              borderColor: active ? 'var(--text-primary)' : 'var(--border-subtle)',
+                            }}
+                          >
+                            <span className="font-mono-tabular font-medium">{v.name}</span>
+                            <span className="ml-1 opacity-75">
+                              {locale === 'en' ? v.roleEn.split(' ')[0] : v.roleZh}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -405,7 +854,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   style={{ borderColor: 'var(--border-strong)' }}
                 >
                   {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Volume2 className="h-3.5 w-3.5" />}
-                  Test Voice
+                  {t(locale, 'testVoiceBtn')}
                 </button>
                 {testLatencyMs !== null && (
                   <span
@@ -416,7 +865,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                   >
                     <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--semantic-correct)' }} />
-                    Connected · {testLatencyMs}ms
+                    {t(locale, 'connectedLabel')} · {testLatencyMs}ms
                   </span>
                 )}
               </div>
@@ -430,7 +879,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="font-mono-tabular px-1 text-[11px] font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-secondary)' }}
           >
-            Speech Recognition &amp; Display
+            {t(locale, 'secAsrDisplay')}
           </h2>
 
           <div
@@ -440,55 +889,318 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               borderColor: 'var(--border-subtle)',
             }}
           >
-            <div className="flex items-center justify-between gap-3 p-3.5">
-              <div>
-                <div className="text-[13px] font-medium">Prefer On-Device Recognition</div>
-                <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                  Chrome Local · Voice stays on this device when available
+            {/* ASR Engine Switcher: Browser Web Speech vs SiliconFlow/OpenAI API */}
+            <div className="space-y-3 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium">{t(locale, 'asrEngineLabel')}</span>
+                <div
+                  className="inline-flex rounded-lg border p-0.5 text-[11.5px] font-medium"
+                  style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+                >
+                  {(
+                    [
+                      { id: 'browser', label: t(locale, 'asrEngineBrowser') },
+                      { id: 'openai-compat', label: t(locale, 'asrEngineApi') },
+                    ] as Array<{ id: AsrProviderId; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ ...settings, asrProvider: opt.id })}
+                      className="rounded-md px-2.5 py-1"
+                      style={{
+                        backgroundColor: settings.asrProvider === opt.id ? 'var(--bg-surface)' : 'transparent',
+                        color: settings.asrProvider === opt.id ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
-              <Switch.Root
-                checked={settings.preferOnDeviceAsr}
-                onCheckedChange={(checked) =>
-                  onUpdateSettings({ ...settings, preferOnDeviceAsr: checked })
-                }
-                className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
-                style={{
-                  backgroundColor: settings.preferOnDeviceAsr ? 'var(--accent-source)' : 'var(--border-strong)',
-                }}
-              >
-                <Switch.Thumb
-                  className="block h-4 w-4 rounded-full bg-white shadow transition-transform"
-                  style={{
-                    transform: settings.preferOnDeviceAsr ? 'translateX(18px)' : 'translateX(2px)',
-                  }}
-                />
-              </Switch.Root>
+
+              {settings.asrProvider === 'openai-compat' && (
+                <div className="space-y-2.5 pt-1">
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium">ASR Model</label>
+                    <input
+                      type="text"
+                      value={settings.asrCompat.model}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          ...settings,
+                          asrCompat: { ...settings.asrCompat, model: e.target.value },
+                        })
+                      }
+                      placeholder="FunAudioLLM/SenseVoiceSmall"
+                      className="font-mono-tabular h-9 w-full rounded-lg border px-2.5 text-[12px]"
+                      style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+                    />
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: 'FunAudioLLM/SenseVoiceSmall', label: 'SenseVoiceSmall (Free)' },
+                          { id: 'Qwen/Qwen3-ASR-1.7B', label: 'Qwen3-ASR-1.7B (EN/ZH 精)' },
+                          { id: 'TeleAI/TeleSpeechASR', label: 'TeleSpeechASR (Free)' },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({
+                              ...settings,
+                              asrCompat: { ...settings.asrCompat, model: m.id },
+                            })
+                          }
+                          className="tactile-btn font-mono-tabular rounded-md border px-2 py-0.5 text-[10.5px]"
+                          style={{
+                            backgroundColor:
+                              settings.asrCompat.model === m.id ? 'var(--text-primary)' : 'var(--bg-canvas)',
+                            color:
+                              settings.asrCompat.model === m.id ? 'var(--bg-canvas)' : 'var(--text-secondary)',
+                            borderColor:
+                              settings.asrCompat.model === m.id ? 'var(--text-primary)' : 'var(--border-subtle)',
+                          }}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-[12px]">
+                    <span style={{ color: 'var(--text-secondary)' }}>{t(locale, 'reuseTtsAuth')}</span>
+                    <Switch.Root
+                      checked={settings.asrCompat.reuseTtsAuth}
+                      onCheckedChange={(checked) =>
+                        onUpdateSettings({
+                          ...settings,
+                          asrCompat: { ...settings.asrCompat, reuseTtsAuth: checked },
+                        })
+                      }
+                      className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+                      style={{
+                        backgroundColor: settings.asrCompat.reuseTtsAuth
+                          ? 'var(--accent-source)'
+                          : 'var(--border-strong)',
+                      }}
+                    >
+                      <Switch.Thumb
+                        className="block h-4 w-4 rounded-full bg-white shadow transition-transform"
+                        style={{
+                          transform: settings.asrCompat.reuseTtsAuth ? 'translateX(18px)' : 'translateX(2px)',
+                        }}
+                      />
+                    </Switch.Root>
+                  </label>
+
+                  {!settings.asrCompat.reuseTtsAuth && (
+                    <div className="space-y-2">
+                      <input
+                        type="url"
+                        value={settings.asrCompat.baseUrl}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            ...settings,
+                            asrCompat: { ...settings.asrCompat, baseUrl: e.target.value },
+                          })
+                        }
+                        placeholder="https://api.siliconflow.cn/v1"
+                        className="font-mono-tabular h-9 w-full rounded-lg border px-2.5 text-[12px]"
+                        style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+                      />
+                      <input
+                        type={showKey ? 'text' : 'password'}
+                        value={settings.asrCompat.apiKey}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            ...settings,
+                            asrCompat: { ...settings.asrCompat, apiKey: e.target.value },
+                          })
+                        }
+                        placeholder="ASR API Key"
+                        className="font-mono-tabular h-9 w-full rounded-lg border px-2.5 text-[12px]"
+                        style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center justify-between px-3.5 py-2.5 text-[12px]">
-              <div className="flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
-                <CheckCircle2
-                  className="h-3.5 w-3.5"
-                  style={{ color: asrLocalReady ? 'var(--semantic-correct)' : 'var(--text-muted)' }}
-                />
-                <span>
-                  {asrLocalReady
-                    ? `${settings.defaultLang} on-device pack ready`
-                    : 'Will check Chrome local pack on next session'}
-                </span>
+            {settings.asrProvider === 'browser' && (
+              <>
+                <div className="flex items-center justify-between gap-3 p-3.5">
+                  <div>
+                    <div className="text-[13px] font-medium">{t(locale, 'preferLocalAsrTitle')}</div>
+                    <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                      {t(locale, 'preferLocalAsrDesc')}
+                    </div>
+                  </div>
+                  <Switch.Root
+                    checked={settings.preferOnDeviceAsr}
+                    onCheckedChange={(checked) =>
+                      onUpdateSettings({ ...settings, preferOnDeviceAsr: checked })
+                    }
+                    className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+                    style={{
+                      backgroundColor: settings.preferOnDeviceAsr
+                        ? 'var(--accent-source)'
+                        : 'var(--border-strong)',
+                    }}
+                  >
+                    <Switch.Thumb
+                      className="block h-4 w-4 rounded-full bg-white shadow transition-transform"
+                      style={{
+                        transform: settings.preferOnDeviceAsr ? 'translateX(18px)' : 'translateX(2px)',
+                      }}
+                    />
+                  </Switch.Root>
+                </div>
+
+                <div className="flex items-center justify-between px-3.5 py-2.5 text-[12px]">
+                  <div className="flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    <CheckCircle2
+                      className="h-3.5 w-3.5"
+                      style={{ color: asrLocalReady ? 'var(--semantic-correct)' : 'var(--text-muted)' }}
+                    />
+                    <span>
+                      {asrLocalReady
+                        ? `${settings.defaultLang} on-device pack ready`
+                        : 'Will check Chrome local pack on next session'}
+                    </span>
+                  </div>
+                  <span
+                    className="font-mono-tabular text-[10.5px] font-semibold uppercase"
+                    style={{ color: asrLocalReady ? 'var(--semantic-correct)' : 'var(--text-muted)' }}
+                  >
+                    {asrLocalReady ? 'Ready' : 'Auto'}
+                  </span>
+                </div>
+              </>
+            )}
+
+            {/* Smart Sentence Chunking Pace (Short / Balanced / Flow) */}
+            <div className="space-y-2 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium">{t(locale, 'chunkingPresetLabel')}</div>
+                  <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                    {t(locale, 'chunkingPresetDesc')}
+                  </div>
+                </div>
               </div>
-              <span
-                className="font-mono-tabular text-[10.5px] font-semibold uppercase"
-                style={{ color: asrLocalReady ? 'var(--semantic-correct)' : 'var(--text-muted)' }}
+              <div
+                className="grid grid-cols-3 rounded-lg border p-0.5 text-[11.5px] font-medium"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+                role="group"
+                aria-label="Sentence chunking pace"
               >
-                {asrLocalReady ? 'Ready' : 'Auto'}
-              </span>
+                {(
+                  [
+                    { id: 'compact', label: t(locale, 'chunkCompact'), sub: '1句' },
+                    { id: 'balanced', label: t(locale, 'chunkBalanced'), sub: '8-20词' },
+                    { id: 'flow', label: t(locale, 'chunkFlow'), sub: '16-34词' },
+                  ] as Array<{ id: ChunkingPreset; label: string; sub: string }>
+                ).map((item) => {
+                  const active = settings.chunkingPreset === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ ...settings, chunkingPreset: item.id })}
+                      className="rounded-md px-2 py-1.5 text-center"
+                      style={{
+                        backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      <div>{item.label}</div>
+                      <div className="font-mono-tabular text-[10px] opacity-75">{item.sub}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mistake Notebook Auto-Capture Mode */}
+            <div className="space-y-2 p-3.5">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium">{t(locale, 'mistakeCaptureModeLabel')}</div>
+                <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  {t(locale, 'mistakeCaptureModeDesc')}
+                </div>
+              </div>
+              <div
+                className="grid grid-cols-3 rounded-lg border p-0.5 text-[11.5px] font-medium"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+                role="group"
+                aria-label="Mistake capture mode"
+              >
+                {(
+                  [
+                    { id: 'auto-1', label: t(locale, 'mistakeModeAuto1') },
+                    { id: 'auto-2', label: t(locale, 'mistakeModeAuto2') },
+                    { id: 'manual', label: t(locale, 'mistakeModeManual') },
+                  ] as Array<{ id: MistakeCaptureMode; label: string }>
+                ).map((item) => {
+                  const active = settings.mistakeCaptureMode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ ...settings, mistakeCaptureMode: item.id })}
+                      className="rounded-md px-2 py-1.5 text-center"
+                      style={{
+                        backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Video Segment Tail Buffer (Anti-cutoff Audio Padding) */}
+            <div className="flex items-center justify-between gap-3 p-3.5">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium">{t(locale, 'tailBufferLabel')}</div>
+                <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  {t(locale, 'tailBufferDesc')}
+                </div>
+              </div>
+              <div
+                className="inline-flex shrink-0 rounded-lg border p-0.5 text-[11px] font-medium"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+                role="group"
+                aria-label="Video tail buffer"
+              >
+                {([250, 500, 800] as const).map((ms) => {
+                  const active = settings.segmentTailBufferMs === ms;
+                  return (
+                    <button
+                      key={ms}
+                      type="button"
+                      onClick={() => onUpdateSettings({ ...settings, segmentTailBufferMs: ms })}
+                      className="font-mono-tabular rounded-md px-2 py-1"
+                      style={{
+                        backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      +{ms}ms
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Default Language Radix Select (clean vertical alignment) */}
             <div className="flex items-center justify-between gap-3 p-3.5">
-              <span className="text-[13px] font-medium">Default Language</span>
+              <span className="text-[13px] font-medium">{t(locale, 'defaultLangLabel')}</span>
               <Select.Root
                 value={settings.defaultLang}
                 onValueChange={(value) => onUpdateSettings({ ...settings, defaultLang: value })}
@@ -532,23 +1244,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {/* Theme Selector */}
             <div className="flex items-center justify-between gap-3 p-3.5">
-              <span className="text-[13px] font-medium">Studio Theme</span>
+              <span className="text-[13px] font-medium">{t(locale, 'studioThemeLabel')}</span>
               <div
                 className="inline-flex rounded-lg border p-0.5 text-[11.5px] font-medium"
                 style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
               >
-                {(['system', 'light', 'dark'] as ThemePreference[]).map((mode) => (
+                {(
+                  [
+                    { mode: 'system', label: t(locale, 'themeSystem') },
+                    { mode: 'light', label: t(locale, 'themeLight') },
+                    { mode: 'dark', label: t(locale, 'themeDark') },
+                  ] as Array<{ mode: ThemePreference; label: string }>
+                ).map(({ mode, label }) => (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => onUpdateSettings({ ...settings, theme: mode })}
-                    className="rounded-md px-2.5 py-1 capitalize"
+                    className="rounded-md px-2.5 py-1"
                     style={{
                       backgroundColor: settings.theme === mode ? 'var(--bg-surface)' : 'transparent',
                       color: settings.theme === mode ? 'var(--text-primary)' : 'var(--text-secondary)',
                     }}
                   >
-                    {mode}
+                    {label}
                   </button>
                 ))}
               </div>
@@ -562,7 +1280,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="font-mono-tabular px-1 text-[11px] font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-secondary)' }}
           >
-            Local Storage &amp; Cache
+            {t(locale, 'secStorage')}
           </h2>
           <div
             className="space-y-2.5 rounded-xl border p-3.5"
@@ -594,7 +1312,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
               >
                 <Trash2 className="h-3 w-3" />
-                Clear TTS Cache
+                {t(locale, 'clearTtsCache')}
               </button>
             </div>
           </div>
@@ -606,7 +1324,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="font-mono-tabular px-1 text-[11px] font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-secondary)' }}
           >
-            Keyboard Shortcuts
+            {t(locale, 'secShortcuts')}
           </h2>
           <div
             className="grid grid-cols-2 gap-2 rounded-xl border p-3"
@@ -615,7 +1333,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               borderColor: 'var(--border-subtle)',
             }}
           >
-            {SHORTCUTS.map((sc) => (
+            {localizedShortcuts.map((sc) => (
               <div key={sc.key} className="flex items-center justify-between gap-2 text-[11.5px]">
                 <span style={{ color: 'var(--text-secondary)' }}>{sc.desc}</span>
                 <span className="keycap shrink-0">{sc.key}</span>

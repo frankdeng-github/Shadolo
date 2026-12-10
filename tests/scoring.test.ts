@@ -69,4 +69,14 @@ describe('Multilingual Scoring Engine', () => {
     expect(res.words.every((w) => w.status === 'missed')).toBe(true);
     expect(tokenizeText('', 'en-US')).toEqual([]);
   });
+
+  it('matches spoken English numbers, ordinals, years, and contractions against numeric captions', () => {
+    const res = scoreShadowAttempt(
+      "Today is the 10th of the month, which means it's time for CNN 10 on the 10th, our final of 2026.",
+      'today is the tenth of the month which means it is time for cnn ten on the tenth our final of twenty twenty six',
+      'en-US',
+    );
+    expect(res.score).toBe(100);
+    expect(res.words.every((w) => w.status === 'correct')).toBe(true);
+  });
 });

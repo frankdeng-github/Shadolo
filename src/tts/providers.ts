@@ -23,6 +23,10 @@ export interface SynthesizeDeps {
 
 export function isByokTtsConfigured(settings: UserSettings): boolean {
   switch (settings.ttsProvider) {
+    case 'google-cloud':
+      return Boolean(settings.googleCloud.apiKey.trim());
+    case 'gemini':
+      return Boolean(settings.gemini.apiKey.trim());
     case 'openai-compat':
       return Boolean(settings.openaiCompat.baseUrl.trim() && settings.openaiCompat.apiKey.trim());
     case 'azure':
@@ -41,6 +45,18 @@ function getProviderMeta(settings: UserSettings): {
   model: string;
 } {
   switch (settings.ttsProvider) {
+    case 'google-cloud':
+      return {
+        provider: 'google-cloud',
+        voice: settings.googleCloud.voice || 'en-US-Chirp3-HD-Aoede',
+        model: 'google-cloud-tts',
+      };
+    case 'gemini':
+      return {
+        provider: 'gemini',
+        voice: settings.gemini.voice || 'Kore',
+        model: settings.gemini.model || 'gemini-2.5-flash-tts',
+      };
     case 'openai-compat':
       return {
         provider: 'openai-compat',
@@ -74,12 +90,197 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function ensureTerminalPunctuation(text: string, lang: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return trimmed;
+  if (/[.!?。！？…]["'”’」』)\]]*$/.test(trimmed)) return trimmed;
+  const isCjk = /^(zh|ja)/i.test(lang) || /[\u4E00-\u9FFF\u3040-\u30FF]/.test(trimmed);
+  return `${trimmed}${isCjk ? '。' : '.'}`;
+}
+
+/**
+ * Adapt a Google Cloud Chirp 3: HD voice cleanly across EN / ZH / JA / KO sentences while
+ * preserving the user's chosen English accent (e.g. en-US vs en-GB) verbatim for English text.
+ */
+export function resolveGoogleCloudVoiceForLang(
+  selectedVoice: string,
+  lang: string,
+): { languageCode: string; name: string } {
+  const voice = selectedVoice.trim() || 'en-US-Chirp3-HD-Aoede';
+  const match = voice.match(/^([a-z]{2,3}-[A-Z]{2})-(.+)$/);
+  const voiceLocale = match?.[1] || 'en-US';
+  const voiceSuffix = match?.[2] || 'Chirp3-HD-Aoede';
+
+  const normalizedLang = (lang || 'en-US').toLowerCase();
+  if (normalizedLang.startsWith('en')) {
+    // Respect user's exact US/UK English selection
+    if (voiceLocale.toLowerCase().startsWith('en')) {
+      return { languageCode: voiceLocale, name: voice };
+    }
+    const persona = voiceSuffix.includes('Chirp3-HD-')
+      ? voiceSuffix.split('Chirp3-HD-').pop() || 'Aoede'
+      : 'Aoede';
+    return { languageCode: 'en-US', name: `en-US-Chirp3-HD-${persona}` };
+  }
+
+  const persona = voiceSuffix.includes('Chirp3-HD-')
+    ? voiceSuffix.split('Chirp3-HD-').pop() || 'Aoede'
+    : 'Aoede';
+
+  if (normalizedLang.startsWith('zh')) {
+    const targetLoc = normalizedLang.includes('tw') || normalizedLang.includes('hk') ? 'cmn-TW' : 'cmn-CN';
+    return { languageCode: targetLoc, name: `${targetLoc}-Chirp3-HD-${persona}` };
+  }
+  if (normalizedLang.startsWith('ja')) {
+    return { languageCode: 'ja-JP', name: `ja-JP-Chirp3-HD-${persona}` };
+  }
+  if (normalizedLang.startsWith('ko')) {
+    return { languageCode: 'ko-KR', name: `ko-KR-Chirp3-HD-${persona}` };
+  }
+  return { languageCode: voiceLocale, name: voice };
+}
+
+/**
+ * Auto-route between Vertex AI Express Mode (`AQ.` keys) and Google AI Studio (`AIza` keys).
+ */
+export function resolveGeminiTtsEndpoint(apiKey: string, model: string): string {
+  const cleanKey = apiKey.trim();
+  const cleanModel = encodeURIComponent(model.trim() || 'gemini-2.5-flash-tts');
+  if (cleanKey.startsWith('AQ.')) {
+    return `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${cleanModel}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+  }
+  return `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+}
+
+/**
+ * Wrap raw 16-bit signed little-endian PCM bytes into a browser-playable RIFF/WAVE Blob.
+ */
+export function wrapPcm16ToWavBlob(
+  pcmBytes: Uint8Array,
+  sampleRate = 24000,
+  channels = 1,
+): Blob {
+  const buffer = new ArrayBuffer(44 + pcmBytes.byteLength);
+  const view = new DataView(buffer);
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + pcmBytes.byteLength, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, pcmBytes.byteLength, true);
+  new Uint8Array(buffer, 44).set(pcmBytes);
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 async function fetchProviderBlob(
   text: string,
   lang: string,
   settings: UserSettings,
   fetchImpl: typeof fetch,
 ): Promise<Blob> {
+  const speakableText = ensureTerminalPunctuation(text, lang);
+
+  if (settings.ttsProvider === 'google-cloud') {
+    const apiKey = settings.googleCloud.apiKey.trim();
+    const resolvedVoice = resolveGoogleCloudVoiceForLang(settings.googleCloud.voice, lang);
+    const resp = await fetchImpl('https://texttospeech.googleapis.com/v1/text:synthesize', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Goog-Api-Key': apiKey,
+      },
+      body: JSON.stringify({
+        input: { text: speakableText },
+        voice: {
+          languageCode: resolvedVoice.languageCode,
+          name: resolvedVoice.name,
+        },
+        audioConfig: {
+          audioEncoding: 'MP3',
+        },
+      }),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => resp.statusText);
+      throw new Error(`Google Cloud TTS failed (${resp.status}): ${detail.slice(0, 160)}`);
+    }
+    const payload = (await resp.json()) as { audioContent?: string };
+    if (!payload.audioContent) {
+      throw new Error('Google Cloud TTS returned empty audioContent.');
+    }
+    const bytes = base64ToUint8Array(payload.audioContent);
+    return new Blob([bytes as BlobPart], { type: 'audio/mpeg' });
+  }
+
+  if (settings.ttsProvider === 'gemini') {
+    const apiKey = settings.gemini.apiKey.trim();
+    const model = settings.gemini.model.trim() || 'gemini-2.5-flash-tts';
+    const voiceName = settings.gemini.voice.trim() || 'Kore';
+    const endpoint = resolveGeminiTtsEndpoint(apiKey, model);
+
+    const resp = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: speakableText }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      }),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => resp.statusText);
+      throw new Error(`Gemini TTS failed (${resp.status}): ${detail.slice(0, 160)}`);
+    }
+    const payload = (await resp.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{
+            inlineData?: { mimeType?: string; data?: string };
+          }>;
+        };
+      }>;
+    };
+    const inline = payload.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData;
+    if (!inline?.data) {
+      throw new Error('Gemini TTS returned no audio payload.');
+    }
+    const rawBytes = base64ToUint8Array(inline.data);
+    const mime = (inline.mimeType || 'audio/L16;codec=pcm;rate=24000').toLowerCase();
+    if (mime.includes('wav') || mime.includes('mpeg') || mime.includes('mp3') || mime.includes('ogg')) {
+      return new Blob([rawBytes as BlobPart], { type: mime.split(';')[0] || 'audio/wav' });
+    }
+    const rateMatch = mime.match(/rate=(\d+)/i);
+    const sampleRate = rateMatch?.[1] ? Number(rateMatch[1]) : 24000;
+    return wrapPcm16ToWavBlob(rawBytes, sampleRate, 1);
+  }
+
   if (settings.ttsProvider === 'openai-compat') {
     const base = settings.openaiCompat.baseUrl.replace(/\/+$/, '');
     const endpoint = base.endsWith('/audio/speech') ? base : `${base}/audio/speech`;
@@ -91,7 +292,7 @@ async function fetchProviderBlob(
       },
       body: JSON.stringify({
         model: settings.openaiCompat.model || 'gpt-4o-mini-tts',
-        input: text,
+        input: speakableText,
         voice: settings.openaiCompat.voice || 'alloy',
         response_format: 'mp3',
       }),

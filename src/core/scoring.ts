@@ -1,5 +1,5 @@
 import type { ScoreResult, UserWordItem, WordDiffItem } from './types';
-import { isCjkLanguage } from './segmentation';
+import { detectLanguageFromText, isCjkLanguage } from './segmentation';
 
 /**
  * Common English contractions & colloquial spoken reductions.
@@ -103,16 +103,17 @@ export function tokenizeText(text: string, lang = 'en-US'): string[] {
   const normalized = normalizeText(text);
   if (!normalized) return [];
 
+  const effectiveLang = detectLanguageFromText(normalized, lang);
   const usesCjkSegmenter =
-    isCjkLanguage(lang) || /[\u4E00-\u9FFF\u3040-\u30FF\u0E00-\u0E7F]/.test(normalized);
+    isCjkLanguage(effectiveLang) || /[\u0E00-\u0E7F]/.test(normalized);
 
   if (usesCjkSegmenter) {
-    return segmentNonSpaced(normalized, lang);
+    return segmentNonSpaced(normalized, effectiveLang);
   }
 
   const rawTokens = normalized.split(' ').filter(Boolean);
-  if (lang.toLowerCase().startsWith('en')) {
-    return expandEnglishContractions(rawTokens);
+  if (effectiveLang.toLowerCase().startsWith('en')) {
+    return expandEnglishNumbersAndOrdinals(expandEnglishContractions(rawTokens));
   }
   return rawTokens;
 }
@@ -154,6 +155,70 @@ function expandEnglishContractions(tokens: string[]): string[] {
     if (!changed) break;
   }
   return current;
+}
+
+const EN_ONES = [
+  'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+  'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen',
+];
+const EN_TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const EN_ORDINAL_ONES = [
+  'zeroth', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth',
+  'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth',
+];
+const EN_ORDINAL_TENS = ['', '', 'twentieth', 'thirtieth', 'fortieth', 'fiftieth', 'sixtieth', 'seventieth', 'eightieth', 'ninetieth'];
+
+function numberToEnglishWords(n: number): string[] | null {
+  if (!Number.isInteger(n) || n < 0) return null;
+  if (n < 20) return [EN_ONES[n]!];
+  if (n < 100) {
+    const t = Math.floor(n / 10);
+    const r = n % 10;
+    return r === 0 ? [EN_TENS[t]!] : [EN_TENS[t]!, EN_ONES[r]!];
+  }
+  // Spoken years: 1900-2099 ("2026" -> "twenty twenty six", "2000" -> "two thousand")
+  if (n >= 1900 && n <= 2099) {
+    if (n === 2000) return ['two', 'thousand'];
+    if (n > 2000 && n < 2010) return ['two', 'thousand', EN_ONES[n - 2000]!];
+    const hi = Math.floor(n / 100);
+    const lo = n % 100;
+    const hiWords = numberToEnglishWords(hi)!;
+    if (lo === 0) return [...hiWords, 'hundred'];
+    if (lo < 10) return [...hiWords, 'oh', EN_ONES[lo]!];
+    return [...hiWords, ...(numberToEnglishWords(lo) ?? [])];
+  }
+  return null;
+}
+
+function ordinalToEnglishWords(n: number): string[] | null {
+  if (!Number.isInteger(n) || n < 0 || n >= 100) return null;
+  if (n < 20) return [EN_ORDINAL_ONES[n]!];
+  const t = Math.floor(n / 10);
+  const r = n % 10;
+  return r === 0 ? [EN_ORDINAL_TENS[t]!] : [EN_TENS[t]!, EN_ORDINAL_ONES[r]!];
+}
+
+function expandEnglishNumbersAndOrdinals(tokens: string[]): string[] {
+  const out: string[] = [];
+  for (const tok of tokens) {
+    const ordMatch = tok.match(/^(\d{1,2})(?:st|nd|rd|th)$/);
+    if (ordMatch?.[1]) {
+      const expanded = ordinalToEnglishWords(Number(ordMatch[1]));
+      if (expanded) {
+        out.push(...expanded);
+        continue;
+      }
+    }
+    if (/^\d{1,4}$/.test(tok)) {
+      const expanded = numberToEnglishWords(Number(tok));
+      if (expanded) {
+        out.push(...expanded);
+        continue;
+      }
+    }
+    out.push(tok);
+  }
+  return out;
 }
 
 export function levenshtein(a: string, b: string): number {

@@ -1,9 +1,177 @@
-import type { TimedSegment } from './types';
+import type { ChunkingPreset, TimedSegment } from './types';
 
 export interface TimedSentence {
   text: string;
   startMs: number;
   endMs: number;
+  /** True when startMs was linearly interpolated inside a coarse caption block */
+  interpolatedStart?: boolean;
+  /** True when endMs was linearly interpolated inside a coarse caption block */
+  interpolatedEnd?: boolean;
+}
+
+export interface ChunkingBudget {
+  minWords: number;
+  maxWords: number;
+  minCjkChars: number;
+  maxCjkChars: number;
+  minDurationMs: number;
+  maxDurationMs: number;
+  maxGapMs: number;
+}
+
+export const CHUNKING_PRESETS: Record<ChunkingPreset, ChunkingBudget> = {
+  compact: {
+    minWords: 1,
+    maxWords: 20,
+    minCjkChars: 1,
+    maxCjkChars: 35,
+    minDurationMs: 0,
+    maxDurationMs: 6000,
+    maxGapMs: 0,
+  },
+  balanced: {
+    minWords: 8,
+    maxWords: 20,
+    minCjkChars: 14,
+    maxCjkChars: 40,
+    minDurationMs: 2600,
+    maxDurationMs: 7500,
+    maxGapMs: 1200,
+  },
+  flow: {
+    minWords: 16,
+    maxWords: 34,
+    minCjkChars: 28,
+    maxCjkChars: 65,
+    minDurationMs: 4500,
+    maxDurationMs: 11000,
+    maxGapMs: 1400,
+  },
+};
+
+function countUnitSize(text: string, cjk: boolean): number {
+  if (cjk) {
+    return text.replace(/\s+/g, '').length;
+  }
+  return text.split(/\s+/).filter(Boolean).length;
+}
+
+/**
+ * Coalesce overly short adjacent complete sentences into natural shadowing chunks
+ * within the target phonological-loop budget (without merging across huge pauses
+ * or overflowing long sentences).
+ */
+export function coalesceTimedSentences(
+  sentences: TimedSentence[],
+  lang: string,
+  preset: ChunkingPreset = 'balanced',
+): TimedSentence[] {
+  if (preset === 'compact' || sentences.length <= 1) {
+    return sentences;
+  }
+
+  const budget = CHUNKING_PRESETS[preset];
+  const cjk = isCjkLanguage(lang);
+  const minSize = cjk ? budget.minCjkChars : budget.minWords;
+  const maxSize = cjk ? budget.maxCjkChars : budget.maxWords;
+
+  const merged: TimedSentence[] = [];
+  let cur: TimedSentence = { ...sentences[0]! };
+
+  for (let i = 1; i < sentences.length; i++) {
+    const next = sentences[i]!;
+    const curSize = countUnitSize(cur.text, cjk);
+    const nextSize = countUnitSize(next.text, cjk);
+    const curDur = Math.max(0, cur.endMs - cur.startMs);
+    const combinedDur = Math.max(0, next.endMs - cur.startMs);
+    const gap = Math.max(0, next.startMs - cur.endMs);
+
+    const needsMore = curSize < minSize || curDur < budget.minDurationMs;
+    const fitsBudget =
+      curSize + nextSize <= maxSize &&
+      combinedDur <= budget.maxDurationMs &&
+      gap < budget.maxGapMs;
+
+    if (needsMore && fitsBudget) {
+      const joiner = cjk ? '' : ' ';
+      cur = {
+        text: `${cur.text}${joiner}${next.text}`.trim(),
+        startMs: cur.startMs,
+        endMs: Math.max(cur.endMs, next.endMs),
+        interpolatedStart: cur.interpolatedStart,
+        interpolatedEnd: next.interpolatedEnd,
+      };
+    } else {
+      merged.push(cur);
+      cur = { ...next };
+    }
+  }
+  merged.push(cur);
+
+  return merged;
+}
+
+/**
+ * Coalesce overly short adjacent complete sentences within a single paragraph of plain text.
+ */
+export function coalescePlainSentences(
+  sentences: string[],
+  lang: string,
+  preset: ChunkingPreset = 'balanced',
+): string[] {
+  if (preset === 'compact' || sentences.length <= 1) {
+    return sentences;
+  }
+
+  const budget = CHUNKING_PRESETS[preset];
+  const cjk = isCjkLanguage(lang);
+  const minSize = cjk ? budget.minCjkChars : budget.minWords;
+  const maxSize = cjk ? budget.maxCjkChars : budget.maxWords;
+
+  const merged: string[] = [];
+  let cur = sentences[0]!;
+
+  for (let i = 1; i < sentences.length; i++) {
+    const next = sentences[i]!;
+    const curSize = countUnitSize(cur, cjk);
+    const nextSize = countUnitSize(next, cjk);
+
+    if (curSize < minSize && curSize + nextSize <= maxSize) {
+      cur = `${cur}${cjk ? '' : ' '}${next}`.trim();
+    } else {
+      merged.push(cur);
+      cur = next;
+    }
+  }
+  merged.push(cur);
+
+  return merged;
+}
+
+/**
+ * Single authoritative calculation of padded YouTube playback boundaries.
+ * Allows controlled overlap between adjacent shadowing cards so final syllables
+ * are never clipped, with extra automatic padding on coarse interpolated boundaries.
+ */
+export function resolveYoutubePlaybackWindow(
+  audio: {
+    startMs: number;
+    endMs: number;
+    interpolatedStart?: boolean;
+    interpolatedEnd?: boolean;
+  },
+  tailBufferMs = 500,
+): { startMs: number; endMs: number } {
+  const safeTail = Math.max(0, Math.min(1500, Math.round(tailBufferMs)));
+  const leadPadMs = audio.interpolatedStart ? 300 : 180;
+  const extraInterpolatedTailMs = audio.interpolatedEnd ? 250 : 0;
+  const startMs = Math.max(0, Math.round(audio.startMs - leadPadMs));
+  const endMs = Math.max(
+    startMs + 450,
+    Math.round(audio.endMs + safeTail + extraInterpolatedTailMs),
+  );
+  return { startMs, endMs };
 }
 
 const CJK_LANG_PREFIXES = ['zh', 'ja', 'yue', 'wuu'];
@@ -14,6 +182,44 @@ const ABBREVIATIONS = new Set([
   'est', 'approx', 'min', 'max', 'jan', 'feb', 'mar', 'apr', 'jun',
   'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
 ]);
+
+/**
+ * Extract clean paragraph-separated text from Readability HTML so adjacent
+ * block elements (`<div>01</div><h2>Fix Your Life</h2><p>Self-help...</p>`)
+ * never glue words together.
+ */
+export function extractTextFromHtmlBlocks(html: string): string {
+  const withBreaks = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(?:p|div|section|article|header|footer|h[1-6]|li|blockquote|tr|dd|dt)\b[^>]*>/gi, '\n\n')
+    .replace(/<\/(?:td|th)>/gi, ' ')
+    .replace(/<[^>]+>/g, '');
+
+  const decoded = withBreaks
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)));
+
+  return decoded
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) =>
+      line
+        // Add space after comma between Latin letters when source HTML omitted it (e.g. "habits,attention")
+        .replace(/([A-Za-z]),([A-Za-z])/g, '$1, $2')
+        .replace(/[ \t]+/g, ' ')
+        .trim(),
+    )
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 /**
  * Strip non-speech caption artifacts like [Music], (Applause), ♪ lyrics ♪,
@@ -43,21 +249,22 @@ export function isCjkLanguage(lang?: string): boolean {
 }
 
 export function detectLanguageFromText(text: string, fallback = 'en-US'): string {
-  const sample = text.slice(0, 600);
+  const sample = text.slice(0, 1200);
+  const latin = (sample.match(/[A-Za-z]/g) || []).length;
   const hiraganaKatakana = (sample.match(/[\u3040-\u30FF]/g) || []).length;
-  if (hiraganaKatakana >= 2) return 'ja-JP';
-
   const hangul = (sample.match(/[\uAC00-\uD7AF]/g) || []).length;
-  if (hangul >= 2) return 'ko-KR';
-
   const han = (sample.match(/[\u4E00-\u9FFF]/g) || []).length;
-  if (han >= 2) return 'zh-CN';
-
   const cyrillic = (sample.match(/[\u0400-\u04FF]/g) || []).length;
-  if (cyrillic >= 4) return 'ru-RU';
-
   const arabic = (sample.match(/[\u0600-\u06FF]/g) || []).length;
-  if (arabic >= 4) return 'ar-SA';
+
+  // Weight CJK characters ~2.5x vs single Latin letters since one ideograph ~ half a word
+  const latinScore = latin;
+  if (hiraganaKatakana >= 2 && (hiraganaKatakana + han) * 2.5 >= latinScore) return 'ja-JP';
+  if (hangul >= 2 && hangul * 2.5 >= latinScore) return 'ko-KR';
+  if (han >= 2 && han * 2.5 >= latinScore) return 'zh-CN';
+  if (cyrillic >= 4 && cyrillic >= latinScore) return 'ru-RU';
+  if (arabic >= 4 && arabic >= latinScore) return 'ar-SA';
+  if (latin >= 2) return fallback.toLowerCase().startsWith('en') ? fallback : 'en-US';
 
   return fallback;
 }
@@ -126,8 +333,11 @@ export function isSentenceBoundaryToken(token: string, nextToken?: string): bool
  * Split plain web article or selected text into shadowing-sized sentences.
  * Handles English, European languages, and CJK seamlessly.
  */
-export function splitTextIntoSentences(rawText: string, lang?: string): string[] {
-  const effectiveLang = lang || detectLanguageFromText(rawText);
+export function splitTextIntoSentences(
+  rawText: string,
+  lang?: string,
+  preset: ChunkingPreset = 'balanced',
+): string[] {
   const paragraphs = rawText
     .replace(/\r\n/g, '\n')
     .split(/\n{2,}/)
@@ -137,14 +347,14 @@ export function splitTextIntoSentences(rawText: string, lang?: string): string[]
   const results: string[] = [];
 
   for (const para of paragraphs) {
-    if (isCjkLanguage(effectiveLang) || /[\u4E00-\u9FFF\u3040-\u30FF]/.test(para)) {
-      results.push(...splitCjkParagraph(para));
-    } else {
-      results.push(...splitSpacedParagraph(para));
-    }
+    // Decide CJK vs spaced per paragraph so English articles on Chinese websites never mis-split
+    const paraLang = detectLanguageFromText(para, lang || 'en-US');
+    const split = isCjkLanguage(paraLang) ? splitCjkParagraph(para) : splitSpacedParagraph(para);
+    results.push(...coalescePlainSentences(split, paraLang, preset));
   }
 
-  return results.filter((s) => s.length > 0);
+  // Filter out pure numbers / list indices / symbol-only fragments (e.g. "01", "2.", "—")
+  return results.filter((s) => /\p{L}/u.test(s));
 }
 
 function splitCjkParagraph(paragraph: string): string[] {
@@ -219,6 +429,7 @@ function splitSpacedParagraph(paragraph: string): string[] {
 export function mergeSegmentsIntoSentences(
   segments: TimedSegment[],
   lang?: string,
+  preset: ChunkingPreset = 'balanced',
 ): TimedSentence[] {
   const cleaned = segments
     .map((seg) => ({
@@ -230,13 +441,11 @@ export function mergeSegmentsIntoSentences(
   if (cleaned.length === 0) return [];
 
   const sampleText = cleaned.slice(0, 15).map((s) => s.text).join(' ');
-  const effectiveLang = lang || detectLanguageFromText(sampleText);
-  const cjk = isCjkLanguage(effectiveLang) || /[\u4E00-\u9FFF\u3040-\u30FF]/.test(sampleText);
+  const detectedLang = detectLanguageFromText(sampleText, lang || 'en-US');
+  const cjk = isCjkLanguage(detectedLang);
 
-  if (cjk) {
-    return mergeCjkSegments(cleaned);
-  }
-  return mergeSpacedSegments(cleaned);
+  const rawSentences = cjk ? mergeCjkSegments(cleaned) : mergeSpacedSegments(cleaned);
+  return coalesceTimedSentences(rawSentences, detectedLang, preset);
 }
 
 function mergeCjkSegments(segments: TimedSegment[]): TimedSentence[] {
@@ -292,7 +501,13 @@ function mergeCjkSegments(segments: TimedSegment[]): TimedSentence[] {
 }
 
 function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
-  const words: Array<{ word: string; startMs: number; endMs: number }> = [];
+  const words: Array<{
+    word: string;
+    startMs: number;
+    endMs: number;
+    interpolatedStart: boolean;
+    interpolatedEnd: boolean;
+  }> = [];
 
   for (let sIdx = 0; sIdx < segments.length; sIdx++) {
     const seg = segments[sIdx]!;
@@ -320,6 +535,8 @@ function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
           word: w.word,
           startMs: wStart,
           endMs: Math.max(wStart + 80, wEnd),
+          interpolatedStart: false,
+          interpolatedEnd: false,
         });
       }
       continue;
@@ -328,7 +545,7 @@ function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
     const tokens = seg.text.split(/\s+/).filter(Boolean);
     if (tokens.length === 0) continue;
 
-    // Weight interpolation by character length (+2 bias) instead of naive equal buckets
+    // Weight interpolation by character length (+1.5 bias) instead of naive equal buckets
     const weights = tokens.map((t) => Math.max(2, t.length) + 1.5);
     const totalWeight = weights.reduce((a, b) => a + b, 0);
     let acc = 0;
@@ -341,6 +558,8 @@ function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
         word: tokens[j]!,
         startMs: wStart,
         endMs: Math.max(wStart + 60, wEnd),
+        interpolatedStart: j > 0,
+        interpolatedEnd: j < tokens.length - 1,
       });
     }
   }
@@ -353,24 +572,28 @@ function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
       enderCount++;
     }
   }
-  const hasPunctuation = enderCount >= Math.max(1, words.length / 32);
+  const hasPunctuation = enderCount >= Math.max(1, words.length / 60);
 
   const GAP_THRESHOLD_MS = 800;
   const UNPUNCTUATED_MAX_WORDS = 16;
-  const HARD_CAP_WORDS = 36;
+  const HARD_CAP_WORDS = 45;
 
   const sentences: TimedSentence[] = [];
   let buf: typeof words = [];
 
-  const flush = (endMs: number) => {
+  const flush = () => {
     if (buf.length === 0) return;
     const text = buf.map((w) => w.word).join(' ').trim();
     if (text) {
-      const startMs = Math.max(0, Math.round(buf[0]!.startMs));
+      const first = buf[0]!;
+      const last = buf[buf.length - 1]!;
+      const startMs = Math.max(0, Math.round(first.startMs));
       sentences.push({
         text,
         startMs,
-        endMs: Math.max(startMs + 350, Math.round(endMs)),
+        endMs: Math.max(startMs + 350, Math.round(last.endMs)),
+        interpolatedStart: first.interpolatedStart,
+        interpolatedEnd: last.interpolatedEnd,
       });
     }
     buf = [];
@@ -381,17 +604,12 @@ function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
     const next = words[i + 1];
     buf.push(w);
 
-    // End at word end or slight cushion up to next word's start
-    const endMs = next
-      ? Math.min(w.endMs + 120, next.startMs)
-      : w.endMs + 250;
-
     let shouldBreak = false;
     if (hasPunctuation) {
       shouldBreak =
         isSentenceBoundaryToken(w.word, next?.word) ||
         buf.length >= HARD_CAP_WORDS ||
-        (buf.length >= 24 && /[,;:—–]$/.test(w.word));
+        (buf.length >= 30 && /[,;:—–]$/.test(w.word));
     } else {
       const gap = next ? next.startMs - w.endMs : 0;
       if (gap >= GAP_THRESHOLD_MS) shouldBreak = true;
@@ -399,7 +617,7 @@ function mergeSpacedSegments(segments: TimedSegment[]): TimedSentence[] {
     }
 
     if (i === words.length - 1) shouldBreak = true;
-    if (shouldBreak) flush(endMs);
+    if (shouldBreak) flush();
   }
 
   return sentences;

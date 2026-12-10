@@ -8,7 +8,7 @@ export default defineBackground(() => {
     void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   }
 
-  chrome.runtime.onInstalled.addListener(() => {
+  chrome.runtime.onInstalled.addListener(({ reason }) => {
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
         id: 'shadolo-shadow-selection',
@@ -21,6 +21,10 @@ export default defineBackground(() => {
         contexts: ['page'],
       });
     });
+
+    if (reason === chrome.runtime.OnInstalledReason.INSTALL) {
+      void chrome.tabs.create({ url: chrome.runtime.getURL('/guide.html') }).catch(() => {});
+    }
   });
 
   async function deliverPayloadToSidePanel(payload: IncomingContentPayload): Promise<void> {
@@ -110,28 +114,66 @@ export default defineBackground(() => {
 
     if (message.type === 'SHADOLO_REQUEST_ACTIVE_TAB_CONTEXT') {
       void (async () => {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (!tab?.id || !tab.url) {
+        let [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (!tab?.id) {
+          [tab] = await chrome.tabs.query({ active: true });
+        }
+        if (!tab?.id) {
           sendResponse({ ok: false, error: 'No active tab found.' });
           return;
         }
-        const isYouTube = /youtube\.com\/watch/i.test(tab.url);
-        try {
-          const response = await chrome.tabs.sendMessage(tab.id, {
-            type: isYouTube ? 'SHADOLO_EXTRACT_YOUTUBE' : 'SHADOLO_EXTRACT_ARTICLE',
+        const tabId = tab.id;
+        const tabUrl = tab.url || '';
+        if (
+          tabUrl &&
+          !tabUrl.startsWith('http://') &&
+          !tabUrl.startsWith('https://')
+        ) {
+          sendResponse({
+            ok: false,
+            error: `Cannot read "${tabUrl.split('/')[0]}//" page. Switch to a webpage or YouTube video.`,
+          });
+          return;
+        }
+
+        const askTab = () =>
+          chrome.tabs.sendMessage(tabId, {
+            type: 'SHADOLO_EXTRACT_AUTO',
           } satisfies RuntimeMessage);
+
+        try {
+          let response: { ok?: boolean; payload?: Omit<IncomingContentPayload, 'tabId'>; error?: string };
+          try {
+            response = await askTab();
+          } catch {
+            // Tab was already open before install/reload — inject content script on demand and retry once
+            if (/youtube\.com\//i.test(tabUrl)) {
+              await chrome.scripting.executeScript({
+                target: { tabId },
+                world: 'MAIN',
+                files: ['content-scripts/youtube-bridge.js'],
+              });
+            }
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              files: ['content-scripts/content.js'],
+            });
+            response = await askTab();
+          }
+
           if (response?.ok && response.payload) {
-            sendResponse({ ok: true, payload: { ...response.payload, tabId: tab.id } });
+            sendResponse({ ok: true, payload: { ...response.payload, tabId } });
           } else {
             sendResponse({
               ok: false,
               error: response?.error || 'Could not extract content from this page.',
             });
           }
-        } catch {
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
           sendResponse({
             ok: false,
-            error: 'Refresh this tab once so Shadolo can attach to the page.',
+            error: `Could not read this tab (${detail}). Try refreshing the page once.`,
           });
         }
       })();
