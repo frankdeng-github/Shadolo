@@ -10,7 +10,7 @@ export default defineConfig({
   manifest: {
     name: 'Shadolo',
     description:
-      'Turn any YouTube or Netflix video or web article into a calm, keyboard-first shadowing studio.',
+      'Turn any YouTube, Bilibili, or Netflix video or web article into a calm, keyboard-first shadowing studio.',
     version: '0.1.0',
     permissions: ['activeTab', 'sidePanel', 'contextMenus', 'storage', 'scripting'],
     host_permissions: ['http://*/*', 'https://*/*'],

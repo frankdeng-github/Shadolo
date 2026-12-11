@@ -1,4 +1,5 @@
 import type { RuntimeMessage } from '../core/types';
+import { isBilibiliWatchUrl } from '../core/bilibili-subtitles';
 import { detectLanguageFromText } from '../core/segmentation';
 import { createSelectionPillController, isEditableTarget } from '../content/selection-pill';
 import { buildArticleExtractResponse, getNonWatchVideoPageError } from '../content/article-extract';
@@ -6,7 +7,9 @@ import {
   createYouTubeSegmentController,
   forwardNetflixBridgeEvent,
   getVideoElement,
+  requestBilibiliBridge,
   requestNetflixBridge,
+  respondWithBilibiliCaptions,
   respondWithNetflixCaptions,
   respondWithYouTubeCaptions,
   type YouTubeSegmentController,
@@ -18,6 +21,9 @@ function handleExtractAuto(sendResponse: (res: unknown) => void): boolean {
   }
   if (/netflix\.com\/watch\/\d+/i.test(location.href)) {
     return respondWithNetflixCaptions(sendResponse);
+  }
+  if (isBilibiliWatchUrl(location.href)) {
+    return respondWithBilibiliCaptions(sendResponse);
   }
 
   const selected = window.getSelection()?.toString().trim() ?? '';
@@ -48,13 +54,19 @@ function handleExtractAuto(sendResponse: (res: unknown) => void): boolean {
 
 function handleVideoControlMessage(
   msg: RuntimeMessage,
-  isNetflix: boolean,
+  platform: { isNetflix: boolean; isBilibili: boolean },
   ytController: YouTubeSegmentController,
   sendResponse: (res: unknown) => void,
 ): boolean {
   if (msg.type === 'SHADOLO_VIDEO_PLAY_SEGMENT') {
-    if (isNetflix) {
+    if (platform.isNetflix) {
       void requestNetflixBridge('playSegment', { startMs: msg.startMs, endMs: msg.endMs, rate: msg.rate }, 4000)
+        .then(() => sendResponse({ ok: true }))
+        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      return true;
+    }
+    if (platform.isBilibili) {
+      void requestBilibiliBridge('playSegment', { startMs: msg.startMs, endMs: msg.endMs, rate: msg.rate }, 4000)
         .then(() => sendResponse({ ok: true }))
         .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
       return true;
@@ -65,8 +77,14 @@ function handleVideoControlMessage(
   }
 
   if (msg.type === 'SHADOLO_VIDEO_PAUSE') {
-    if (isNetflix) {
+    if (platform.isNetflix) {
       void requestNetflixBridge('pause', undefined, 3000)
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: true }));
+      return true;
+    }
+    if (platform.isBilibili) {
+      void requestBilibiliBridge('pause', undefined, 3000)
         .then(() => sendResponse({ ok: true }))
         .catch(() => sendResponse({ ok: true }));
       return true;
@@ -78,8 +96,14 @@ function handleVideoControlMessage(
   }
 
   if (msg.type === 'SHADOLO_VIDEO_SET_RATE') {
-    if (isNetflix) {
+    if (platform.isNetflix) {
       void requestNetflixBridge('setRate', { rate: msg.rate }, 3000)
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: true }));
+      return true;
+    }
+    if (platform.isBilibili) {
+      void requestBilibiliBridge('setRate', { rate: msg.rate }, 3000)
         .then(() => sendResponse({ ok: true }))
         .catch(() => sendResponse({ ok: true }));
       return true;
@@ -131,10 +155,12 @@ export default defineContentScript({
 
     const isYouTube = location.hostname.includes('youtube.com');
     const isNetflix = /(^|\.)netflix\.com$/i.test(location.hostname);
+    const isBilibili = /(^|\.)bilibili\.com$/i.test(location.hostname);
 
     const ytController = createYouTubeSegmentController();
     if (isYouTube) ytController.mountYouTubeListeners();
     if (isNetflix) window.addEventListener('shadolo-nf-event', forwardNetflixBridgeEvent);
+    if (isBilibili) window.addEventListener('shadolo-bili-event', forwardNetflixBridgeEvent);
 
     const pill = createSelectionPillController();
     pill.mount();
@@ -154,14 +180,21 @@ export default defineContentScript({
         return false;
       }
       if (msg.type === 'SHADOLO_EXTRACT_VIDEO') {
-        return isNetflix
-          ? respondWithNetflixCaptions(sendResponse, {
-              preferredLang: msg.preferredLang,
-              preferredTrackId: msg.preferredTrackId,
-            })
-          : respondWithYouTubeCaptions(sendResponse, msg.preferredLang);
+        if (isNetflix) {
+          return respondWithNetflixCaptions(sendResponse, {
+            preferredLang: msg.preferredLang,
+            preferredTrackId: msg.preferredTrackId,
+          });
+        }
+        if (isBilibili) {
+          return respondWithBilibiliCaptions(sendResponse, {
+            preferredLang: msg.preferredLang,
+            preferredTrackId: msg.preferredTrackId,
+          });
+        }
+        return respondWithYouTubeCaptions(sendResponse, msg.preferredLang);
       }
-      return handleVideoControlMessage(msg, isNetflix, ytController, sendResponse);
+      return handleVideoControlMessage(msg, { isNetflix, isBilibili }, ytController, sendResponse);
     };
 
     chrome.runtime.onMessage.addListener(onMessage);
@@ -170,6 +203,7 @@ export default defineContentScript({
       win.__SHADOLO_CONTENT_ACTIVE__ = false;
       ytController.stopWatching();
       if (isNetflix) window.removeEventListener('shadolo-nf-event', forwardNetflixBridgeEvent);
+      if (isBilibili) window.removeEventListener('shadolo-bili-event', forwardNetflixBridgeEvent);
       window.removeEventListener('keydown', onKeyDown, { capture: true });
       window.removeEventListener('keyup', onKeyUp, { capture: true });
       chrome.runtime.onMessage.removeListener(onMessage);

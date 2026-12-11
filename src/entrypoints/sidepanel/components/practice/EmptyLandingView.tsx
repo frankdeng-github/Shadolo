@@ -10,6 +10,7 @@ import {
   Microphone,
   Play,
   Sparkle,
+  TelevisionSimple,
   WarningCircle,
   X,
   YoutubeLogo,
@@ -49,6 +50,9 @@ const SourceKindIcon: React.FC<{ kind: SessionProgressRecord['sourceKind'] }> = 
   }
   if (kind === 'netflix') {
     return <FilmSlate className="h-4 w-4 shrink-0" weight="duotone" style={{ color: '#E50914' }} />;
+  }
+  if (kind === 'bilibili') {
+    return <TelevisionSimple className="h-4 w-4 shrink-0" weight="duotone" style={{ color: '#FB7299' }} />;
   }
   return <Article className="h-4 w-4 shrink-0" weight="duotone" style={{ color: 'var(--accent-primary-ink)' }} />;
 };

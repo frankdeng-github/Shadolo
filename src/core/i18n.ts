@@ -24,13 +24,13 @@ export const UI_STRINGS = {
   // Empty / Welcome State
   readyTitle: { zh: '准备开始影子跟读', en: 'Ready to shadow', bi: '准备跟读 · Ready to shadow' },
   readyDesc: {
-    zh: '打开任意带字幕的 YouTube / Netflix 视频、在网页划选句子，或一键提取整篇文章，进入同一套跟读闭环。',
-    en: 'Open a YouTube or Netflix video with subtitles, highlight any sentence on a webpage, or extract the current article into one unified shadowing loop.',
-    bi: '打开带字幕 YouTube / Netflix 视频、网页划词或提取整篇文章，一键进入同一套跟读闭环。/ Open YouTube, Netflix, select text, or extract an article.',
+    zh: '打开任意带字幕的 YouTube / B站 / Netflix 视频、在网页划选句子，或一键提取整篇文章，进入同一套跟读闭环。',
+    en: 'Open a YouTube, Bilibili, or Netflix video with subtitles, highlight any sentence on a webpage, or extract the current article into one unified shadowing loop.',
+    bi: '打开带字幕 YouTube / B站 / Netflix 视频、网页划词或提取整篇文章，一键进入同一套跟读闭环。/ Open YouTube, Bilibili, Netflix, select text, or extract an article.',
   },
   loadActiveTab: {
-    zh: '载入当前 YouTube / Netflix / 文章',
-    en: 'Load Active YouTube / Netflix / Article',
+    zh: '载入当前 YouTube / B站 / Netflix / 文章',
+    en: 'Load Active YouTube / Bilibili / Netflix / Article',
     bi: '载入当前视频 / 文章 · Load Page',
   },
   loadingActiveTab: {
@@ -236,8 +236,8 @@ export const UI_STRINGS = {
   // Queue & Vault
   noQueueTitle: { zh: '当前暂无句子队列', en: 'No active sentence queue', bi: '暂无队列 · No active queue' },
   noQueueDesc: {
-    zh: '在练习页载入 YouTube / Netflix 视频或提取网页文章后，可在此浏览和跳转任意句子。',
-    en: 'Load a YouTube or Netflix video, or extract an article from the Practice tab to browse every sentence here.',
+    zh: '在练习页载入 YouTube / B站 / Netflix 视频或提取网页文章后，可在此浏览和跳转任意句子。',
+    en: 'Load a YouTube, Bilibili, or Netflix video, or extract an article from the Practice tab to browse every sentence here.',
     bi: '先在练习页载入视频或文章，即可在此检索跳句。/ Load a video or article first.',
   },
   searchQueuePlaceholder: { zh: '搜索句子…', en: 'Search sentences…', bi: '搜索句子 · Search…' },
@@ -314,7 +314,7 @@ export const UI_STRINGS = {
   guideCardTitle: { zh: '内置图文使用教程', en: 'Built-in Illustrated Guide', bi: '内置图文教程 · User Guide' },
   guideCardDesc: {
     zh: '离线查看视频跟读、网页划词 TTS、本地接口配置与快捷键全攻略',
-    en: 'Offline walkthrough for YouTube, Netflix, article TTS, local proxies & shortcuts',
+    en: 'Offline walkthrough for YouTube, Bilibili, Netflix, article TTS, local proxies & shortcuts',
     bi: '离线查看完整图文用法与快捷键 · Offline walkthrough',
   },
   openBtn: { zh: '查看文档', en: 'Open Guide', bi: '查看 · Open' },

@@ -508,6 +508,12 @@ describe('Cloud Auth, Paywall Math, Quota Fallback & LWW Sync', () => {
     expect(normalizeSessionUrl('https://www.netflix.com/watch/80100172?trackId=14170286')).toBe(
       'https://www.netflix.com/watch/80100172',
     );
+    expect(
+      normalizeSessionUrl('https://www.bilibili.com/video/BV1xx411c7m9/?p=2&spm_id_from=333&t=45'),
+    ).toBe('https://www.bilibili.com/video/BV1xx411c7m9?p=2');
+    expect(
+      normalizeSessionUrl('https://www.bilibili.com/video/BV1xx411c7m9/?p=1&vd_source=abc'),
+    ).toBe('https://www.bilibili.com/video/BV1xx411c7m9');
 
     const ytSession = {
       sessionId: 's_yt_new',
@@ -522,6 +528,15 @@ describe('Cloud Auth, Paywall Math, Quota Fallback & LWW Sync', () => {
       updatedAt: 9000,
     };
     expect(buildResumeTargetUrl(ytSession)).toBe('https://www.youtube.com/watch?v=abc123&t=112s');
+    expect(
+      buildResumeTargetUrl({
+        ...ytSession,
+        sessionId: 's_bili',
+        sourceKind: 'bilibili',
+        sourceUrl: 'https://www.bilibili.com/video/BV1xx411c7m9?p=2&spm_id_from=333',
+        currentTimeMs: 85_600,
+      }),
+    ).toBe('https://www.bilibili.com/video/BV1xx411c7m9?p=2&t=85');
 
     const deduped = dedupeRecentSessions(
       [

@@ -1,7 +1,8 @@
 import type { SessionProgressRecord } from './types';
+import { canonicalizeBilibiliWatchUrl, isBilibiliWatchUrl } from './bilibili-subtitles';
 
 /**
- * Canonicalize a video or webpage URL so resuming the same YouTube/Netflix video
+ * Canonicalize a video or webpage URL so resuming the same YouTube/Netflix/Bilibili video
  * with different transient query params (`&t=`, `&list=`, `&pp=`, hashes) matches reliably.
  */
 export function normalizeSessionUrl(rawUrl: string): string {
@@ -29,6 +30,11 @@ export function normalizeSessionUrl(rawUrl: string): string {
       if (watchMatch?.[1]) return `https://www.netflix.com/watch/${watchMatch[1]}`;
     }
 
+    // Bilibili video / bangumi / cheese / list (preserves ?p=N for multi-part videos)
+    if (host.includes('bilibili.com') && isBilibiliWatchUrl(trimmed)) {
+      return canonicalizeBilibiliWatchUrl(trimmed);
+    }
+
     // Generic web article: strip hash and common tracking params
     parsed.hash = '';
     for (const key of Array.from(parsed.searchParams.keys())) {
@@ -43,7 +49,7 @@ export function normalizeSessionUrl(rawUrl: string): string {
 }
 
 /**
- * Build the best URL for reopening a closed session (adds `&t=<sec>s` for YouTube).
+ * Build the best URL for reopening a closed session (adds `&t=<sec>s` for YouTube, `&t=<sec>` for Bilibili).
  */
 export function buildResumeTargetUrl(record: SessionProgressRecord): string {
   const base = normalizeSessionUrl(record.sourceUrl) || record.sourceUrl;
@@ -53,6 +59,17 @@ export function buildResumeTargetUrl(record: SessionProgressRecord): string {
       const u = new URL(base);
       if (u.pathname === '/watch' && u.searchParams.get('v')) {
         u.searchParams.set('t', `${sec}s`);
+        return u.toString();
+      }
+    } catch {
+      return base;
+    }
+  }
+  if (record.sourceKind === 'bilibili' && sec >= 2) {
+    try {
+      const u = new URL(base);
+      if (u.hostname.toLowerCase().includes('bilibili.com')) {
+        u.searchParams.set('t', String(sec));
         return u.toString();
       }
     } catch {

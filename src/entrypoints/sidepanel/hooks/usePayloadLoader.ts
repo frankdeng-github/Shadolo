@@ -12,6 +12,7 @@ import {
   type SessionProgressRecord,
   type ShadowUnit,
   type UserSettings,
+  type VideoPlatform,
 } from '../../../core/types';
 import { logIgnoredError } from '../../../core/log';
 import {
@@ -48,7 +49,7 @@ function buildUnitsFromVideoPayload(
   defaultLang: string,
   chunkPreset: UserSettings['chunkingPreset'],
 ): { units: ShadowUnit[]; tracks: CaptionTrackInfo[]; activeTrackCode: string } {
-  const videoPlatform = payload.sourceKind as 'youtube' | 'netflix';
+  const videoPlatform = payload.sourceKind as VideoPlatform;
   const lang = mapCaptionLangToBcp47(payload.activeTrackLang || defaultLang);
   const trackList = payload.tracks ?? [];
   const firstTrack = trackList[0];
@@ -60,7 +61,12 @@ function buildUnitsFromVideoPayload(
     '';
 
   const sentences = mergeSegmentsIntoSentences(payload.segments ?? [], lang, chunkPreset);
-  const audioKind = videoPlatform === 'netflix' ? 'netflix-segment' : 'youtube-segment';
+  const audioKind =
+    videoPlatform === 'netflix'
+      ? 'netflix-segment'
+      : videoPlatform === 'bilibili'
+        ? 'bilibili-segment'
+        : 'youtube-segment';
   const units: ShadowUnit[] = sentences.map((s, idx) => ({
     id: `${sessionId}#${idx}`,
     sessionId,

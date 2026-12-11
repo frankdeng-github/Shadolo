@@ -15,7 +15,7 @@ export type CloudVoiceAccent = 'us' | 'uk' | 'zh';
 
 export type CloudVoiceTier = 'standard' | 'hd';
 
-export type PreferredLearningSource = 'youtube' | 'netflix' | 'article';
+export type PreferredLearningSource = 'youtube' | 'netflix' | 'bilibili' | 'article';
 
 export type SyncEntityType = 'saved_card' | 'mistake_word' | 'session' | 'settings_pref';
 
@@ -115,7 +115,7 @@ export type RewardFeedbackMode = 'full' | 'visual' | 'off';
 
 export type LoopSetting = 1 | 2 | 3 | 'infinite';
 
-export type VideoPlatform = 'youtube' | 'netflix';
+export type VideoPlatform = 'youtube' | 'netflix' | 'bilibili';
 
 export type SourceKind = VideoPlatform | 'selection' | 'article' | 'vault';
 
@@ -153,11 +153,16 @@ export type NetflixSegmentAudio = VideoSegmentAudioBase & {
   kind: 'netflix-segment';
 };
 
-export type VideoSegmentAudio = YoutubeSegmentAudio | NetflixSegmentAudio;
+export type BilibiliSegmentAudio = VideoSegmentAudioBase & {
+  kind: 'bilibili-segment';
+};
+
+export type VideoSegmentAudio = YoutubeSegmentAudio | NetflixSegmentAudio | BilibiliSegmentAudio;
 
 export type AudioSource =
   | YoutubeSegmentAudio
   | NetflixSegmentAudio
+  | BilibiliSegmentAudio
   | {
       kind: 'tts-blob';
       cacheKey: string;
@@ -172,21 +177,28 @@ export type AudioSource =
     };
 
 export function isVideoSourceKind(kind: SourceKind): kind is VideoPlatform {
-  return kind === 'youtube' || kind === 'netflix';
+  return kind === 'youtube' || kind === 'netflix' || kind === 'bilibili';
 }
 
 export function isVideoSegmentAudio(audio: AudioSource): audio is VideoSegmentAudio {
-  return audio.kind === 'youtube-segment' || audio.kind === 'netflix-segment';
+  return (
+    audio.kind === 'youtube-segment' ||
+    audio.kind === 'netflix-segment' ||
+    audio.kind === 'bilibili-segment'
+  );
 }
 
 export function getAudioVideoPlatform(audio: AudioSource): VideoPlatform | null {
   if (audio.kind === 'youtube-segment') return 'youtube';
   if (audio.kind === 'netflix-segment') return 'netflix';
+  if (audio.kind === 'bilibili-segment') return 'bilibili';
   return null;
 }
 
 export function getVideoPlatformLabel(platform: VideoPlatform): string {
-  return platform === 'netflix' ? 'Netflix' : 'YouTube';
+  if (platform === 'netflix') return 'Netflix';
+  if (platform === 'bilibili') return 'Bilibili';
+  return 'YouTube';
 }
 
 export interface ShadowUnit {
@@ -419,14 +431,14 @@ export const DEFAULT_SETTINGS: UserSettings = {
 };
 
 export interface IncomingContentPayload {
-  sourceKind: 'youtube' | 'netflix' | 'selection' | 'article';
+  sourceKind: 'youtube' | 'netflix' | 'bilibili' | 'selection' | 'article';
   sourceUrl: string;
   sourceTitle: string;
   tabId: number;
   lang?: string;
   // For selection / article
   rawText?: string;
-  // For native video platforms (YouTube / Netflix)
+  // For native video platforms (YouTube / Netflix / Bilibili)
   videoId?: string;
   segments?: TimedSegment[];
   tracks?: CaptionTrackInfo[];

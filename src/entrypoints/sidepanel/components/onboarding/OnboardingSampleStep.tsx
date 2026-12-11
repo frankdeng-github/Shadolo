@@ -8,6 +8,7 @@ import {
   Microphone,
   Play,
   Stop,
+  TelevisionSimple,
   YoutubeLogo,
 } from '@phosphor-icons/react';
 import { ShadoloBrandMark } from '../../../shared/ShadoloBrandMark';
@@ -90,6 +91,7 @@ const PersonalizationCard: React.FC<{
 }> = ({ isEn, settings, onSelectSource, onSelectAccent, onSelectRate }) => {
   const sourceOptions: Array<{ id: PreferredLearningSource; label: string; icon: React.ReactNode }> = [
     { id: 'youtube', label: 'YouTube', icon: <YoutubeLogo className="h-5 w-5" weight="duotone" /> },
+    { id: 'bilibili', label: 'Bilibili', icon: <TelevisionSimple className="h-5 w-5" weight="duotone" /> },
     { id: 'netflix', label: 'Netflix', icon: <FilmSlate className="h-5 w-5" weight="duotone" /> },
     { id: 'article', label: isEn ? 'Articles' : '英文网页', icon: <Globe className="h-5 w-5" weight="duotone" /> },
   ];
@@ -100,7 +102,7 @@ const PersonalizationCard: React.FC<{
         <div className="text-[12px] font-bold" style={{ color: 'var(--text-secondary)' }}>
           {isEn ? 'Primary Source' : '常用跟读素材'}
         </div>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {sourceOptions.map((item) => {
             const selected = settings.preferredSource === item.id;
             return (
@@ -405,8 +407,8 @@ export const OnboardingSampleStep: React.FC<OnboardingSampleStepProps> = ({
             </h1>
             <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {isEn
-                ? 'One tactile loop for YouTube, Netflix, and web articles.'
-                : 'YouTube、Netflix 与网页文章，打开侧边栏就能随时开口练两句。'}
+                ? 'One tactile loop for YouTube, Bilibili, Netflix, and web articles.'
+                : 'YouTube、B站、Netflix 与网页文章，打开侧边栏就能随时开口练两句。'}
             </p>
           </div>
           <ShadoloMascot

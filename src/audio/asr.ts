@@ -239,7 +239,7 @@ export class ShadowAsrEngine {
 
 export function mapCaptionLangToBcp47(code?: string): string {
   if (!code) return 'en-US';
-  const normalized = code.trim();
+  const normalized = code.trim().replace(/^ai-/i, '');
   const map: Record<string, string> = {
     en: 'en-US',
     'en-US': 'en-US',
@@ -248,8 +248,10 @@ export function mapCaptionLangToBcp47(code?: string): string {
     zh: 'zh-CN',
     'zh-Hans': 'zh-CN',
     'zh-CN': 'zh-CN',
+    'zh-SG': 'zh-CN',
     'zh-Hant': 'zh-TW',
     'zh-TW': 'zh-TW',
+    'zh-HK': 'zh-HK',
     ja: 'ja-JP',
     ko: 'ko-KR',
     es: 'es-ES',

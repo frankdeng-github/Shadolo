@@ -86,6 +86,14 @@ async function injectMainWorldBridgeForTab(tabId: number, tabUrl: string): Promi
     });
     return true;
   }
+  if (/bilibili\.com\//i.test(tabUrl)) {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      files: ['content-scripts/bilibili-bridge.js'],
+    });
+    return true;
+  }
   return false;
 }
 
@@ -135,7 +143,7 @@ async function handleActiveTabContextRequest(
   if (tabUrl && !tabUrl.startsWith('http://') && !tabUrl.startsWith('https://')) {
     sendResponse({
       ok: false,
-      error: `Cannot read "${tabUrl.split('/')[0]}//" page. Switch to a webpage, YouTube, or Netflix video.`,
+      error: `Cannot read "${tabUrl.split('/')[0]}//" page. Switch to a webpage, YouTube, Netflix, or Bilibili video.`,
     });
     return;
   }
@@ -159,7 +167,7 @@ async function handleActiveTabContextRequest(
 
     if (
       !response?.ok &&
-      /SHADOLO_YT_BRIDGE_MISSING|timed out/i.test(response?.error ?? '') &&
+      /SHADOLO_(YT|BILI)_BRIDGE_MISSING|timed out/i.test(response?.error ?? '') &&
       (await injectMainWorldBridgeForTab(tabId, tabUrl))
     ) {
       response = await askTab();

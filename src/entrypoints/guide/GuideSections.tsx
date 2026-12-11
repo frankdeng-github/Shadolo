@@ -56,12 +56,12 @@ const SCENARIOS = [
     img: '01-active-practice.png',
     icon: YoutubeLogo,
     accent: 'var(--accent-primary-ink)',
-    titleZh: 'YouTube / Netflix 与网页统一歌词流跟读',
+    titleZh: 'YouTube / B站 / Netflix 与网页统一歌词流跟读',
     titleEn: 'Unified Lyric Focus Stream for Video & Web Articles',
     bullets: [
       {
-        zh: '打开带字幕的 YouTube / Netflix 播放页（/watch/...）或任意网页文章，按 Alt+Shift+S 打开侧边栏一键载入；在网页划词 3–1400 字也会浮现薄荷绿 Q 弹 Shadow 气泡。',
-        en: 'Open a captioned YouTube / Netflix watch page or any web article and press Alt+Shift+S to load — or highlight 3–1400 chars anywhere for the floating mint Shadow pill.',
+        zh: '打开带字幕的 YouTube / B站 / Netflix 播放页或任意网页文章，按 Alt+Shift+S 打开侧边栏一键载入；在网页划词 3–1400 字也会浮现薄荷绿 Q 弹 Shadow 气泡。',
+        en: 'Open a captioned YouTube / Bilibili / Netflix watch page or any web article and press Alt+Shift+S to load — or highlight 3–1400 chars anywhere for the floating mint Shadow pill.',
       },
       {
         zh: '采用 Apple Music 歌词流卡片布局：当前句高亮居中、上下文柔退 55% 透明度，随时可点任意句跳转，左上角「←」随时退回首页，右上角刷新键一键切换载入当前标签页。',
@@ -175,8 +175,8 @@ export const GuideWorkflowSection: React.FC<{ locale: UiLocale }> = ({ locale })
         <p className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
           <BiCopy
             locale={locale}
-            zh="YouTube / Netflix 毫秒级字幕直切原声；网页划词或整篇正文先用云端/BYOK TTS 合成语音并缓存到本地。"
-            en="Slices native YouTube & Netflix captions directly, or synthesizes and caches natural TTS audio for any highlighted text or article."
+            zh="YouTube / B站 / Netflix 毫秒级字幕直切原声；网页划词或整篇正文先用云端/BYOK TTS 合成语音并缓存到本地。"
+            en="Slices native YouTube, Bilibili & Netflix captions directly, or synthesizes and caches natural TTS audio for any highlighted text or article."
           />
         </p>
       </div>

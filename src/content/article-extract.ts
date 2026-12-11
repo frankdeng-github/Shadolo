@@ -1,4 +1,5 @@
 import { Readability } from '@mozilla/readability';
+import { isBilibiliWatchUrl } from '../core/bilibili-subtitles';
 import { detectLanguageFromText, extractTextFromHtmlBlocks } from '../core/segmentation';
 
 function extractArticleText(): { title: string; text: string; lang: string } {
@@ -37,6 +38,18 @@ export function getNonWatchVideoPageError(rawUrl: string): string | null {
       !/^\/(watch|shorts\/)/i.test(path)
     ) {
       return '当前是 YouTube 浏览页，请先打开具体视频播放页（youtube.com/watch...）再载入字幕。';
+    }
+    if (
+      (host === 'bilibili.com' ||
+        host === 'www.bilibili.com' ||
+        host === 'm.bilibili.com' ||
+        host === 'search.bilibili.com' ||
+        host === 'space.bilibili.com' ||
+        host === 't.bilibili.com' ||
+        host === 'live.bilibili.com') &&
+      !isBilibiliWatchUrl(rawUrl)
+    ) {
+      return '当前是 B 站浏览或非点播页，请先打开具体视频/番剧播放页（bilibili.com/video/... 或 /bangumi/play/...）再载入字幕。';
     }
     return null;
   } catch {

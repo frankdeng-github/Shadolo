@@ -29,6 +29,7 @@ interface SavedCardsTabProps {
 
 function getSourceDotColor(sourceKind: SavedCard['sourceKind']): string {
   if (sourceKind === 'netflix') return '#E50914';
+  if (sourceKind === 'bilibili') return '#FB7299';
   if (sourceKind === 'youtube') return 'var(--accent-primary)';
   return 'var(--text-secondary)';
 }

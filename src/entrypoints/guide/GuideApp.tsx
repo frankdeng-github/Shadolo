@@ -147,8 +147,8 @@ const GuideHeroSection: React.FC<{ locale: UiLocale }> = ({ locale }) => {
           <h1 className="text-[28px] font-extrabold leading-tight tracking-[-0.02em] sm:text-[34px]">
             <BiCopy
               locale={locale}
-              zh="把任意 YouTube / Netflix 视频或网页文章，变成轻松治愈的影子跟读角"
-              en="Turn any YouTube or Netflix video or web article into a tactile shadowing space"
+              zh="把任意 YouTube / B站 / Netflix 视频或网页文章，变成轻松治愈的影子跟读角"
+              en="Turn any YouTube, Bilibili, or Netflix video or web article into a tactile shadowing space"
             />
           </h1>
           <p className="text-[15px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>

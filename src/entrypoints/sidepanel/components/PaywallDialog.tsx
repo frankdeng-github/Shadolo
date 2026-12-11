@@ -327,8 +327,8 @@ const PaywallFooter: React.FC<{
     </div>
     <p className="text-center text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
       {isEn
-        ? 'Cancel anytime in Account · Core YouTube/Netflix shadowing stays free forever'
-        : '随时可在账号页取消 · YouTube/Netflix 基础跟读永久免费'}
+        ? 'Cancel anytime in Account · Core YouTube/Bilibili/Netflix shadowing stays free forever'
+        : '随时可在账号页取消 · YouTube/B站/Netflix 基础跟读永久免费'}
     </p>
   </div>
 );

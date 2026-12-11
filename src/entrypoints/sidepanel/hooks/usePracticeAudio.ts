@@ -5,6 +5,7 @@ import {
   type RuntimeMessage,
   type ShadowUnit,
   type UserSettings,
+  type VideoSegmentAudio,
 } from '../../../core/types';
 import { logIgnoredError } from '../../../core/log';
 import { resolveVideoPlaybackWindow } from '../../../core/segmentation';
@@ -108,7 +109,7 @@ function preSynthesizeLookahead(
 }
 
 async function startVideoSegmentPlayback(
-  audio: Extract<ShadowUnit['audio'], { kind: 'youtube-segment' | 'netflix-segment' }>,
+  audio: VideoSegmentAudio,
   cfg: UserSettings,
   stateRef: React.RefObject<SessionState>,
   audioControl: AudioControl,

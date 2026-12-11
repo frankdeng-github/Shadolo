@@ -8,6 +8,7 @@ import {
   CircleNotch,
   FilmSlate,
   SpeakerHigh,
+  TelevisionSimple,
   YoutubeLogo,
 } from '@phosphor-icons/react';
 import {
@@ -38,6 +39,9 @@ const SourcePlatformGlyph: React.FC<{ sourceKind: ShadowUnit['sourceKind'] }> = 
   }
   if (sourceKind === 'netflix') {
     return <FilmSlate className="h-3.5 w-3.5 shrink-0" weight="duotone" style={{ color: '#E50914' }} />;
+  }
+  if (sourceKind === 'bilibili') {
+    return <TelevisionSimple className="h-3.5 w-3.5 shrink-0" weight="duotone" style={{ color: '#FB7299' }} />;
   }
   return <Article className="h-3.5 w-3.5 shrink-0" weight="duotone" style={{ color: 'var(--accent-primary-ink)' }} />;
 };

@@ -199,6 +199,12 @@ describe('Side Panel boot stability and active-tab YouTube capture', () => {
     expect(getNonWatchVideoPageError('https://www.youtube.com/')).toContain('youtube.com/watch');
     expect(getNonWatchVideoPageError('https://www.youtube.com/watch?v=demo1234567')).toBeNull();
     expect(getNonWatchVideoPageError('https://www.youtube.com/shorts/abc123')).toBeNull();
+    expect(getNonWatchVideoPageError('https://www.bilibili.com/')).toContain('bilibili.com/video');
+    expect(getNonWatchVideoPageError('https://search.bilibili.com/all?keyword=test')).toContain(
+      'bilibili.com/video',
+    );
+    expect(getNonWatchVideoPageError('https://www.bilibili.com/video/BV1xx411c7m9')).toBeNull();
+    expect(getNonWatchVideoPageError('https://www.bilibili.com/bangumi/play/ep12345')).toBeNull();
     expect(getNonWatchVideoPageError('https://developer.mozilla.org/en-US/docs/Web')).toBeNull();
   });
 

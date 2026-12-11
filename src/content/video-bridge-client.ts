@@ -18,6 +18,8 @@ interface NetflixCaptionBridgeResult {
   currentTimeMs: number;
 }
 
+type BilibiliCaptionBridgeResult = NetflixCaptionBridgeResult;
+
 export function getVideoElement(): HTMLVideoElement | null {
   return (
     document.querySelector<HTMLVideoElement>('video.html5-main-video') ??
@@ -235,6 +237,25 @@ export function requestNetflixBridge<T>(
   });
 }
 
+export function requestBilibiliBridge<T>(
+  action: 'getBilibiliCaptions' | 'playSegment' | 'pause' | 'setRate',
+  params?: Record<string, unknown>,
+  timeoutMs = 12000,
+): Promise<T> {
+  if (!isMainWorldBridgeAlive('shadolo-bili-ping', 'shadolo-bili-pong')) {
+    return Promise.reject(new Error('SHADOLO_BILI_BRIDGE_MISSING'));
+  }
+  return dispatchMainWorldBridge<T>({
+    prefix: 'bili',
+    requestEvent: 'shadolo-bili-request',
+    responseEvent: 'shadolo-bili-response',
+    detail: { action, ...(params ?? {}) },
+    timeoutMs,
+    timeoutMsg: 'Bilibili bridge request timed out. Try refreshing the Bilibili tab once.',
+    emptyMsg: 'No Bilibili bridge response returned.',
+  });
+}
+
 function respondWithCaptionPromise<T>(
   promise: Promise<T>,
   mapPayload: (data: T) => Record<string, unknown>,
@@ -279,6 +300,27 @@ export function respondWithNetflixCaptions(
     requestNetflixBridge<NetflixCaptionBridgeResult>('getNetflixCaptions', params),
     (data) => ({
       sourceKind: 'netflix',
+      sourceUrl: data.sourceUrl,
+      sourceTitle: data.sourceTitle,
+      videoId: data.videoId,
+      tracks: data.tracks,
+      activeTrackLang: data.activeTrackLang,
+      activeTrackId: data.activeTrackId,
+      segments: data.segments,
+      startTimeMs: data.currentTimeMs,
+    }),
+    sendResponse,
+  );
+}
+
+export function respondWithBilibiliCaptions(
+  sendResponse: (res: unknown) => void,
+  params?: { preferredLang?: string; preferredTrackId?: string },
+): true {
+  return respondWithCaptionPromise(
+    requestBilibiliBridge<BilibiliCaptionBridgeResult>('getBilibiliCaptions', params),
+    (data) => ({
+      sourceKind: 'bilibili',
       sourceUrl: data.sourceUrl,
       sourceTitle: data.sourceTitle,
       videoId: data.videoId,
