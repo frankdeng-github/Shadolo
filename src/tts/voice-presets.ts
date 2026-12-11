@@ -7,14 +7,31 @@ export interface VoicePresetItem {
   accentNote: string;
 }
 
+const CHIRP3_HD_SERIES = 'Chirp3-HD';
+
+function createChirp3Voice(
+  locale: 'en-US' | 'en-GB',
+  speaker: string,
+  regionTag: 'US' | 'UK',
+  roleZh: string,
+  roleEn: string,
+) {
+  return {
+    voiceId: `${locale}-${CHIRP3_HD_SERIES}-${speaker}`,
+    name: `${speaker} (${regionTag})`,
+    roleZh,
+    roleEn,
+  };
+}
+
 export const GOOGLE_CLOUD_VOICES = [
-  { voiceId: 'en-US-Chirp3-HD-Aoede', name: 'Aoede (US)', roleZh: '美音女声 · 自然口语', roleEn: 'US Female · Natural' },
-  { voiceId: 'en-US-Chirp3-HD-Puck', name: 'Puck (US)', roleZh: '美音男声 · 活力清晰', roleEn: 'US Male · Upbeat' },
-  { voiceId: 'en-US-Chirp3-HD-Charon', name: 'Charon (US)', roleZh: '美音男声 · 播客沉稳', roleEn: 'US Male · Broadcast' },
-  { voiceId: 'en-US-Chirp3-HD-Kore', name: 'Kore (US)', roleZh: '美音女声 · 干练标准', roleEn: 'US Female · Crisp' },
-  { voiceId: 'en-US-Chirp3-HD-Zephyr', name: 'Zephyr (US)', roleZh: '美音女声 · 明亮轻快', roleEn: 'US Female · Bright' },
-  { voiceId: 'en-US-Chirp3-HD-Fenrir', name: 'Fenrir (US)', roleZh: '美音男声 · 表现力强', roleEn: 'US Male · Expressive' },
-  { voiceId: 'en-GB-Chirp3-HD-Aoede', name: 'Aoede (UK)', roleZh: '英音女声 · 纯正伦敦', roleEn: 'UK Female · British' },
+  createChirp3Voice('en-US', 'Aoede', 'US', '美音女声 · 自然口语', 'US Female · Natural'),
+  createChirp3Voice('en-US', 'Puck', 'US', '美音男声 · 活力清晰', 'US Male · Upbeat'),
+  createChirp3Voice('en-US', 'Charon', 'US', '美音男声 · 播客沉稳', 'US Male · Broadcast'),
+  createChirp3Voice('en-US', 'Kore', 'US', '美音女声 · 干练标准', 'US Female · Crisp'),
+  createChirp3Voice('en-US', 'Zephyr', 'US', '美音女声 · 明亮轻快', 'US Female · Bright'),
+  createChirp3Voice('en-US', 'Fenrir', 'US', '美音男声 · 表现力强', 'US Male · Expressive'),
+  createChirp3Voice('en-GB', 'Aoede', 'UK', '英音女声 · 纯正伦敦', 'UK Female · British'),
   { voiceId: 'en-US-Neural2-F', name: 'Neural2-F (US)', roleZh: '美音女声 · 经典新闻', roleEn: 'US Female · Neural2' },
 ] as const;
 

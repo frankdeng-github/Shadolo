@@ -46,10 +46,21 @@ export default defineContentScript({
   main() {
     const win = window as unknown as {
       __SHADOLO_YT_BRIDGE_HANDLER__?: (event: Event) => void;
+      __SHADOLO_YT_PING_HANDLER__?: (event: Event) => void;
     };
     if (win.__SHADOLO_YT_BRIDGE_HANDLER__) {
       window.removeEventListener('shadolo-yt-request', win.__SHADOLO_YT_BRIDGE_HANDLER__);
     }
+    if (win.__SHADOLO_YT_PING_HANDLER__) {
+      window.removeEventListener('shadolo-yt-ping', win.__SHADOLO_YT_PING_HANDLER__);
+    }
+
+    const pingHandler = (event: Event) => {
+      const pingId = (event as CustomEvent<{ pingId?: string }>).detail?.pingId;
+      if (pingId) {
+        window.dispatchEvent(new CustomEvent('shadolo-yt-pong', { detail: { pingId } }));
+      }
+    };
 
     const handler = async (event: Event) => {
       const customEvent = event as CustomEvent<BridgeRequestDetail>;
@@ -78,7 +89,9 @@ export default defineContentScript({
       }
     };
 
+    win.__SHADOLO_YT_PING_HANDLER__ = pingHandler;
     win.__SHADOLO_YT_BRIDGE_HANDLER__ = handler;
+    window.addEventListener('shadolo-yt-ping', pingHandler);
     window.addEventListener('shadolo-yt-request', handler);
   },
 });
@@ -131,13 +144,29 @@ function readPlayerResponseFromDom(videoId: string): {
   return null;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 3500,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchPlayerResponseViaWatchHtml(
   videoId: string,
 ): Promise<{ captionTracks: RawCaptionTrack[] } | null> {
   try {
-    const resp = await fetch(`/watch?v=${encodeURIComponent(videoId)}`, {
-      credentials: 'same-origin',
-    });
+    const resp = await fetchWithTimeout(
+      `/watch?v=${encodeURIComponent(videoId)}`,
+      { credentials: 'same-origin' },
+      3500,
+    );
     if (!resp.ok) return null;
     const html = await resp.text();
     const match = html.match(/"captionTracks"\s*:\s*(\[[\s\S]*?\])\s*,\s*"audioTracks"/);
@@ -204,7 +233,7 @@ async function tryFetchJson3Segments(rawUrl: string, context: string): Promise<T
     const json3Url = rawUrl.includes('fmt=')
       ? rawUrl.replace(/fmt=[^&]+/, 'fmt=json3')
       : `${rawUrl}&fmt=json3`;
-    const resp = await fetch(json3Url, { credentials: 'same-origin' });
+    const resp = await fetchWithTimeout(json3Url, { credentials: 'same-origin' }, 3500);
     if (!resp.ok) return [];
     const text = await resp.text();
     return text.trim().startsWith('{') ? parseJson3(text) : [];

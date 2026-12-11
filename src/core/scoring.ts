@@ -221,7 +221,7 @@ function expandEnglishNumbersAndOrdinals(tokens: string[]): string[] {
   return out;
 }
 
-export function levenshtein(a: string, b: string): number {
+function levenshtein(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
   if (m === 0) return n;

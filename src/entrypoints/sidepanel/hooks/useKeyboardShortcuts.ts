@@ -4,7 +4,8 @@ import type { UserSettings } from '../../../core/types';
 import { t } from '../../../core/i18n';
 import { summarizeSessionScores } from '../../../core/rewards';
 import type { SessionAction, SessionState } from '../../../core/session-machine';
-import type { AudioControl } from './useAudioControl';
+import { uiSoundEngine, type UiSfxPreset } from '../../../audio/ui-sfx';
+import type { AudioControl } from './audio-control-types';
 import type { MainTab } from './navigation';
 
 interface UseKeyboardShortcutsOptions {
@@ -86,27 +87,40 @@ export function useKeyboardShortcuts({
   useEffect(() => {
     let localPttHeld = false;
 
+    const playKeySfx = (preset: UiSfxPreset) => {
+      const cfg = settingsRef.current;
+      if (cfg.uiSoundEffects) {
+        uiSoundEngine.play(preset, cfg.rewardSoundVolume);
+      }
+    };
+
     const handleSimpleShortcut = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
+        playKeySfx(stateRef.current.phase === 'recording' ? 'record-stop' : 'record-start');
         handleToggleRecord();
         return;
       }
       const key = e.key.toLowerCase();
       if (key === 'r') {
         e.preventDefault();
+        playKeySfx('play');
         void playUnitAtIndex(stateRef.current.currentIndex);
       } else if (key === 'a') {
         e.preventDefault();
+        playKeySfx('play');
         void playCompareAB();
       } else if (key === 'b') {
         e.preventDefault();
+        playKeySfx(stateRef.current.blindMasked ? 'toggle-off' : 'toggle-on');
         dispatch({ type: 'TOGGLE_BLIND' });
       } else if (key === 'n') {
         e.preventDefault();
+        playKeySfx('next');
         handleNext();
       } else if (key === 'p') {
         e.preventDefault();
+        playKeySfx('back');
         void playUnitAtIndex(Math.max(0, stateRef.current.currentIndex - 1));
       }
     };
@@ -118,6 +132,7 @@ export function useKeyboardShortcuts({
       if (e.shiftKey && e.code === 'Space' && !e.repeat) {
         e.preventDefault();
         localPttHeld = true;
+        playKeySfx('record-start');
         audioControl.stopAllAudio();
         const tok = stateRef.current.attemptToken + 1;
         dispatch({ type: 'START_RECORDING', ptt: true });
@@ -132,6 +147,7 @@ export function useKeyboardShortcuts({
     const onKeyUp = (e: KeyboardEvent) => {
       if (!localPttHeld || (e.code !== 'Space' && e.key !== 'Shift')) return;
       localPttHeld = false;
+      playKeySfx('record-stop');
       const tok = stateRef.current.attemptToken;
       dispatch({ type: 'PTT_RELEASE', token: tok });
       void finalizeRecording(tok).then((res) => {

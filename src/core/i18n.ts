@@ -11,10 +11,15 @@ export const UI_STRINGS = {
   // Navigation & Header
   tabPractice: { zh: '练习', en: 'Practice', bi: '练习' },
   tabQueue: { zh: '队列', en: 'Queue', bi: '队列' },
-  tabVault: { zh: '难句/错词', en: 'Vault', bi: '错词/难句' },
+  tabVault: { zh: '词本', en: 'Vault', bi: '词本' },
+  dailyFlameLabel: { zh: '今日已跟读', en: 'Shadowed today', bi: '今日跟读' },
+  dailyStreakUnit: { zh: '天连卡', en: 'd streak', bi: '天连卡' },
+  sentenceCountUnit: { zh: '句', en: 'lines', bi: '句' },
   openGuide: { zh: '使用文档', en: 'User Guide', bi: '使用文档 · Guide' },
   openSettings: { zh: '设置', en: 'Settings', bi: '设置 · Settings' },
   backToPractice: { zh: '返回练习', en: 'Back to practice', bi: '返回 · Back' },
+  backToHome: { zh: '返回首页 / 切换素材', en: 'Back to Home / Switch source', bi: '返回首页 · Back to Home' },
+  reloadActiveTab: { zh: '重新载入当前标签页', en: 'Load current browser tab', bi: '载入当前页 · Load Tab' },
 
   // Empty / Welcome State
   readyTitle: { zh: '准备开始影子跟读', en: 'Ready to shadow', bi: '准备跟读 · Ready to shadow' },
@@ -27,6 +32,11 @@ export const UI_STRINGS = {
     zh: '载入当前 YouTube / Netflix / 文章',
     en: 'Load Active YouTube / Netflix / Article',
     bi: '载入当前视频 / 文章 · Load Page',
+  },
+  loadingActiveTab: {
+    zh: '正在读取当前页面字幕…',
+    en: 'Loading active page…',
+    bi: '正在载入当前页面… Loading…',
   },
   configureTtsBtn: {
     zh: '配置语音引擎 (OpenAI / Azure / 本地)',
@@ -62,6 +72,8 @@ export const UI_STRINGS = {
 
   // Practice Stage
   blindMaskTooltip: { zh: '盲听遮罩 (B)', en: 'Blind Listen Mask (B)', bi: '盲听遮罩 · Blind (B)' },
+  blindPillLabel: { zh: '盲听', en: 'Blind', bi: '盲听' },
+  practiceWordTapHint: { zh: '点任意单词可听发音或加入错词本', en: 'Tap any word to listen or pin', bi: '点词听发音 / 记错词' },
   blindActiveHint: {
     zh: '盲听模式已开启 — 点击或按 B 显示原文',
     en: 'Blind listening active — click or press B to reveal',
@@ -124,6 +136,13 @@ export const UI_STRINGS = {
   rewardVolumeBalanced: { zh: '标准', en: 'Balanced', bi: '标准' },
   rewardVolumeCrisp: { zh: '清亮', en: 'Crisp', bi: '清亮' },
   rewardPreviewBtn: { zh: '试听语音奖励', en: 'Preview Voice & Chimes', bi: '试听语音 · Preview' },
+  uiSfxSectionLabel: { zh: '按钮交互音效', en: 'Button Tactile Sounds', bi: '按钮交互音效 · Button SFX' },
+  uiSfxSectionDesc: {
+    zh: '不同按键匹配专属治愈系音色（确认、开关、录音、打卡、戳洛洛等）',
+    en: 'Distinct tactile chimes for primary actions, toggles, recording, check-in, and Lolo',
+    bi: '不同按键专属治愈系音色 · Distinct tactile button sounds',
+  },
+  uiSfxPreviewHint: { zh: '点按试听不同按键：', en: 'Tap keys to preview:', bi: '点按试听：' },
   sessionCompleteTitle: { zh: '本轮跟读完成！', en: 'Session complete!', bi: '本轮跟读完成！' },
   sessionScriptTitle: { zh: '上下文字幕与进度', en: 'Context Script & Progress', bi: '上下文进度 · Context Script' },
   sessionProgressLabel: { zh: '已练', en: 'Done', bi: '已练' },
@@ -259,6 +278,13 @@ export const UI_STRINGS = {
   mistakeDrillWordsOnly: { zh: '单词速刷', en: 'Words Only', bi: '单词速刷' },
   mistakeExportTsv: { zh: '复制 TSV (Anki)', en: 'Copy TSV', bi: 'TSV' },
   mistakeFocusLabel: { zh: '重点攻克错词', en: 'Focus Word', bi: '攻克错词 · Focus' },
+  mistakeTranslateToggle: { zh: '中文释义', en: 'ZH Meaning', bi: '中译' },
+  mistakeTranslateSentence: { zh: '翻译例句', en: 'Translate sentence', bi: '译句 · Translate' },
+  mistakeHideSentenceTranslation: { zh: '收起译文', en: 'Hide translation', bi: '收起译文' },
+  mistakeTranslating: { zh: '查词中…', en: 'Looking up…', bi: '查词中…' },
+  mistakeSentenceTranslating: { zh: '翻译中…', en: 'Translating…', bi: '翻译中…' },
+  mistakeTranslateFailed: { zh: '暂未查到释义，点此重试', en: 'Lookup unavailable · Retry', bi: '暂未查到，点此重试' },
+  mistakeSentenceTranslateFailed: { zh: '翻译失败，点此重试', en: 'Translation failed · Retry', bi: '翻译失败，点此重试' },
   mistakeCaptureModeLabel: { zh: '错词自动记录方式', en: 'Mistake Auto-Capture', bi: '错词记录 · Mistake Log' },
   mistakeCaptureModeDesc: {
     zh: '自动过滤虚词和低分无效录音，连对 2 次自动毕业',
@@ -330,7 +356,12 @@ export const UI_STRINGS = {
     en: 'Extra audio after sentence end to prevent cut-offs (+250ms auto on coarse captions)',
     bi: '防尾音截断（粗粒度转写自动额外 +250ms）· Anti-cutoff pad',
   },
-  studioThemeLabel: { zh: '工作室主题', en: 'Studio Theme', bi: '主题 · Theme' },
+  studioThemeLabel: { zh: '深浅外观', en: 'Appearance', bi: '深浅 · Mode' },
+  studioPaletteLabel: { zh: '配色风格', en: 'Color Palette', bi: '配色风格 · Palette' },
+  paletteMintName: { zh: '奶油薄荷', en: 'Cream Mint', bi: '奶油薄荷' },
+  paletteMintDesc: { zh: '清爽专注', en: 'Fresh & calm', bi: '清爽专注' },
+  paletteApricotName: { zh: '暖阳杏桃', en: 'Warm Apricot', bi: '暖阳杏桃' },
+  paletteApricotDesc: { zh: '温暖鼓励', en: 'Warm & cozy', bi: '温暖鼓励' },
   themeSystem: { zh: '跟随', en: 'System', bi: '自动' },
   themeLight: { zh: '浅色', en: 'Light', bi: '浅色' },
   themeDark: { zh: '深色', en: 'Dark', bi: '深色' },

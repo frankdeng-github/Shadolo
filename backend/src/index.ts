@@ -10,12 +10,14 @@ import {
 import { InMemoryDataStore, SupabaseDataStore } from './store';
 import type { DataStore, TtsCacheStore, WorkerEnv } from './types';
 import {
+  AuthWarmCache,
   EntitlementWarmCache,
   MemoryTtsCacheStore,
   R2TtsCacheStore,
   type RequireAuthMiddleware,
 } from './cache';
 import { registerAuthRoutes, type ResolvedGatewayDeps } from './routes/auth';
+import { registerRewardsRoutes } from './routes/rewards';
 import { registerSpeechRoutes } from './routes/speech';
 import { registerSyncAndBillingRoutes } from './routes/sync-billing';
 
@@ -60,6 +62,7 @@ function resolveRuntimeDeps(env: WorkerEnv, overrides: GatewayDeps = {}): Resolv
 export function createBackendApp(depsOverrides: GatewayDeps = {}) {
   const app = new Hono<{ Bindings: WorkerEnv; Variables: { session?: SessionJwtPayload } }>();
   const warmCache = new EntitlementWarmCache();
+  const authWarmCache = new AuthWarmCache();
   const resolveDeps = (env: WorkerEnv) => resolveRuntimeDeps(env, depsOverrides);
 
   app.use(
@@ -79,6 +82,7 @@ export function createBackendApp(depsOverrides: GatewayDeps = {}) {
         'X-Shadolo-Voice',
         'X-Shadolo-Tts-Used',
         'X-Shadolo-Tts-Limit',
+        'Server-Timing',
       ],
       maxAge: 86400,
     }),
@@ -107,9 +111,10 @@ export function createBackendApp(depsOverrides: GatewayDeps = {}) {
     c.json({ ok: true, service: 'shadolo-api', env: c.env?.APP_ENV || 'dev' }),
   );
 
-  registerAuthRoutes(app, requireAuth, resolveDeps, warmCache);
+  registerAuthRoutes(app, requireAuth, resolveDeps, warmCache, authWarmCache);
+  registerRewardsRoutes(app, requireAuth, resolveDeps, warmCache, authWarmCache);
   registerSpeechRoutes(app, requireAuth, resolveDeps, warmCache);
-  registerSyncAndBillingRoutes(app, requireAuth, resolveDeps, warmCache);
+  registerSyncAndBillingRoutes(app, requireAuth, resolveDeps, warmCache, authWarmCache);
 
   return app;
 }

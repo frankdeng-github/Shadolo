@@ -190,7 +190,24 @@ function dispatchMainWorldBridge<T>(params: {
   });
 }
 
+function isMainWorldBridgeAlive(pingEvent: string, pongEvent: string): boolean {
+  const pingId = `ping_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  let alive = false;
+  const onPong = (event: Event) => {
+    if ((event as CustomEvent<{ pingId?: string }>).detail?.pingId === pingId) {
+      alive = true;
+    }
+  };
+  window.addEventListener(pongEvent, onPong);
+  window.dispatchEvent(new CustomEvent(pingEvent, { detail: { pingId } }));
+  window.removeEventListener(pongEvent, onPong);
+  return alive;
+}
+
 function requestYouTubeCaptions(preferredLang?: string): Promise<YouTubeCaptionBridgeResult> {
+  if (!isMainWorldBridgeAlive('shadolo-yt-ping', 'shadolo-yt-pong')) {
+    return Promise.reject(new Error('SHADOLO_YT_BRIDGE_MISSING'));
+  }
   return dispatchMainWorldBridge<YouTubeCaptionBridgeResult>({
     prefix: 'yt',
     requestEvent: 'shadolo-yt-request',
@@ -218,58 +235,61 @@ export function requestNetflixBridge<T>(
   });
 }
 
-export function respondWithYouTubeCaptions(
+function respondWithCaptionPromise<T>(
+  promise: Promise<T>,
+  mapPayload: (data: T) => Record<string, unknown>,
   sendResponse: (res: unknown) => void,
-  preferredLang?: string,
 ): true {
-  void requestYouTubeCaptions(preferredLang)
-    .then((data) => {
-      const video = getVideoElement();
-      sendResponse({
-        ok: true,
-        payload: {
-          sourceKind: 'youtube',
-          sourceUrl: location.href,
-          sourceTitle: document.title.replace(/\s*-\s*YouTube$/, '').trim() || 'YouTube Video',
-          videoId: data.videoId,
-          tracks: data.tracks,
-          activeTrackLang: data.activeTrackLang,
-          segments: data.segments,
-          startTimeMs: video ? Math.round(video.currentTime * 1000) : 0,
-        },
-      });
-    })
+  void promise
+    .then((data) => sendResponse({ ok: true, payload: mapPayload(data) }))
     .catch((err) => {
       sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
     });
   return true;
 }
 
+export function respondWithYouTubeCaptions(
+  sendResponse: (res: unknown) => void,
+  preferredLang?: string,
+): true {
+  return respondWithCaptionPromise(
+    requestYouTubeCaptions(preferredLang),
+    (data) => {
+      const video = getVideoElement();
+      return {
+        sourceKind: 'youtube',
+        sourceUrl: location.href,
+        sourceTitle: document.title.replace(/\s*-\s*YouTube$/, '').trim() || 'YouTube Video',
+        videoId: data.videoId,
+        tracks: data.tracks,
+        activeTrackLang: data.activeTrackLang,
+        segments: data.segments,
+        startTimeMs: video ? Math.round(video.currentTime * 1000) : 0,
+      };
+    },
+    sendResponse,
+  );
+}
+
 export function respondWithNetflixCaptions(
   sendResponse: (res: unknown) => void,
   params?: { preferredLang?: string; preferredTrackId?: string },
 ): true {
-  void requestNetflixBridge<NetflixCaptionBridgeResult>('getNetflixCaptions', params)
-    .then((data) => {
-      sendResponse({
-        ok: true,
-        payload: {
-          sourceKind: 'netflix',
-          sourceUrl: data.sourceUrl,
-          sourceTitle: data.sourceTitle,
-          videoId: data.videoId,
-          tracks: data.tracks,
-          activeTrackLang: data.activeTrackLang,
-          activeTrackId: data.activeTrackId,
-          segments: data.segments,
-          startTimeMs: data.currentTimeMs,
-        },
-      });
-    })
-    .catch((err) => {
-      sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-    });
-  return true;
+  return respondWithCaptionPromise(
+    requestNetflixBridge<NetflixCaptionBridgeResult>('getNetflixCaptions', params),
+    (data) => ({
+      sourceKind: 'netflix',
+      sourceUrl: data.sourceUrl,
+      sourceTitle: data.sourceTitle,
+      videoId: data.videoId,
+      tracks: data.tracks,
+      activeTrackLang: data.activeTrackLang,
+      activeTrackId: data.activeTrackId,
+      segments: data.segments,
+      startTimeMs: data.currentTimeMs,
+    }),
+    sendResponse,
+  );
 }
 
 export function forwardNetflixBridgeEvent(event: Event): void {

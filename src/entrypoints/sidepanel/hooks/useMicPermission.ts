@@ -46,9 +46,13 @@ export function useMicPermission() {
   return { micPermission, setMicPermission };
 }
 
-export function useStudioTheme(theme: UserSettings['theme']) {
+export function useStudioTheme(
+  theme: UserSettings['theme'],
+  palette: UserSettings['uiPalette'] = 'mint',
+) {
   useEffect(() => {
     const root = document.documentElement;
+    root.dataset.palette = palette === 'apricot' ? 'apricot' : 'mint';
     const apply = () => {
       if (theme === 'dark' || theme === 'light') {
         root.dataset.theme = theme;
@@ -61,5 +65,5 @@ export function useStudioTheme(theme: UserSettings['theme']) {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
-  }, [theme]);
+  }, [theme, palette]);
 }

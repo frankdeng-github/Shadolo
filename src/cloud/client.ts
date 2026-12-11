@@ -6,6 +6,13 @@ import type {
   CloudVoiceTier,
   EntitlementSnapshot,
 } from '../core/types';
+import type {
+  CheckinRewardsState,
+  LeaderboardMode,
+  RewardCatalogItem,
+  RewardItemId,
+  RewardsLeaderboardSnapshot,
+} from '../core/checkin-rewards';
 import { clearAuthSession, loadAuthState, updateAuthState } from './auth';
 
 export type CloudQuotaErrorCode =
@@ -87,7 +94,7 @@ export class ShadoloCloudClient {
     init: RequestInit = {},
     options: { requireAuth?: boolean; retryOn401?: boolean } = {},
   ): Promise<T> {
-    const auth = await loadAuthState();
+    const auth = options.requireAuth ? await loadAuthState() : null;
     const headers: Record<string, string> = {
       ...(init.headers as Record<string, string> | undefined),
     };
@@ -95,7 +102,7 @@ export class ShadoloCloudClient {
       headers['Content-Type'] = 'application/json';
     }
     if (options.requireAuth) {
-      if (!auth.accessToken) {
+      if (!auth?.accessToken) {
         notifyQuotaBlocked('AUTH_REQUIRED');
         throw new CloudApiError('AUTH_REQUIRED', '请先登录 Shadolo 账号。', 401);
       }
@@ -107,7 +114,7 @@ export class ShadoloCloudClient {
       headers,
     });
 
-    if (resp.status === 401 && options.requireAuth && options.retryOn401 !== false && auth.refreshToken) {
+    if (resp.status === 401 && options.requireAuth && options.retryOn401 !== false && auth?.refreshToken) {
       const refreshed = await this.refreshSession(auth.refreshToken);
       if (refreshed) {
         return this.requestJson<T>(path, init, { ...options, retryOn401: false });
@@ -116,20 +123,44 @@ export class ShadoloCloudClient {
 
     const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
     if (!resp.ok) {
-      const code = String(data.error || `HTTP_${resp.status}`);
-      const message = String(data.message || resp.statusText || 'Cloud request failed');
-      const ent = data.entitlement as EntitlementSnapshot | undefined;
-      if (ent) {
-        await this.patchLocalEntitlement(ent);
-      }
-      const err = new CloudApiError(code, message, resp.status, ent);
-      if (err.isPaywallTrigger) {
-        notifyQuotaBlocked(code as CloudQuotaErrorCode, ent);
-      }
-      throw err;
+      await this.throwResponseError(resp.status, data, resp.statusText || 'Cloud request failed');
     }
 
     return data as T;
+  }
+
+  private async throwResponseError(
+    status: number,
+    data: Record<string, unknown>,
+    fallbackMessage: string,
+  ): Promise<never> {
+    const code = String(data.error || `HTTP_${status}`);
+    const message = String(data.message || fallbackMessage);
+    const ent = data.entitlement as EntitlementSnapshot | undefined;
+    if (ent) {
+      await this.patchLocalEntitlement(ent);
+    }
+    const err = new CloudApiError(code, message, status, ent);
+    if (err.isPaywallTrigger) {
+      notifyQuotaBlocked(code as CloudQuotaErrorCode, ent);
+    }
+    throw err;
+  }
+
+  private persistAuthenticatedSession(data: {
+    accessToken: string;
+    refreshToken: string;
+    profile: CloudUserProfile;
+    entitlement: EntitlementSnapshot;
+  }): Promise<CloudAuthState> {
+    return updateAuthState((latest) => ({
+      ...latest,
+      accessToken: data.accessToken,
+      refreshToken: data.refreshToken,
+      profile: data.profile,
+      entitlement: data.entitlement,
+      onboardingDismissed: true,
+    }));
   }
 
   private async patchLocalEntitlement(entitlement: EntitlementSnapshot): Promise<void> {
@@ -160,14 +191,7 @@ export class ShadoloCloudClient {
       }),
     });
 
-    return updateAuthState((latest) => ({
-      ...latest,
-      accessToken: data.accessToken,
-      refreshToken: data.refreshToken,
-      profile: data.profile,
-      entitlement: data.entitlement,
-      onboardingDismissed: true,
-    }));
+    return this.persistAuthenticatedSession(data);
   }
 
   async refreshSession(refreshToken: string): Promise<CloudAuthState | null> {
@@ -178,8 +202,6 @@ export class ShadoloCloudClient {
         body: JSON.stringify({ refreshToken }),
       });
       if (!resp.ok) {
-        // Only clear saved login when the refresh token is explicitly rejected (401).
-        // Never log the user out on transient 5xx / gateway restarts / rate limits.
         if (resp.status === 401) {
           await clearAuthSession();
         }
@@ -191,14 +213,7 @@ export class ShadoloCloudClient {
         profile: CloudUserProfile;
         entitlement: EntitlementSnapshot;
       };
-      return updateAuthState((latest) => ({
-        ...latest,
-        accessToken: data.accessToken,
-        refreshToken: data.refreshToken,
-        profile: data.profile,
-        entitlement: data.entitlement,
-        onboardingDismissed: true,
-      }));
+      return this.persistAuthenticatedSession(data);
     } catch {
       return null;
     }
@@ -273,12 +288,7 @@ export class ShadoloCloudClient {
 
     if (!resp.ok) {
       const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-      const code = String(data.error || `HTTP_${resp.status}`);
-      const ent = data.entitlement as EntitlementSnapshot | undefined;
-      if (ent) await this.patchLocalEntitlement(ent);
-      const err = new CloudApiError(code, String(data.message || `Cloud TTS failed (${resp.status})`), resp.status, ent);
-      if (err.isPaywallTrigger) notifyQuotaBlocked(code as CloudQuotaErrorCode, ent);
-      throw err;
+      await this.throwResponseError(resp.status, data, `Cloud TTS failed (${resp.status})`);
     }
 
     const usedHeader = Number(resp.headers.get('X-Shadolo-Tts-Used'));
@@ -350,6 +360,89 @@ export class ShadoloCloudClient {
       { method: 'POST', body: JSON.stringify({ records }) },
       { requireAuth: true },
     );
+  }
+
+  async fetchRewardsState(dateKey: string): Promise<{
+    state: CheckinRewardsState;
+    freezeConsumed: boolean;
+  }> {
+    return this.requestJson(
+      `/v1/rewards/state?date=${encodeURIComponent(dateKey)}`,
+      { method: 'GET' },
+      { requireAuth: true },
+    );
+  }
+
+  async fetchRewardsLeaderboard(
+    dateKey: string,
+    board: LeaderboardMode = 'streak',
+    limit = 10,
+  ): Promise<{ leaderboard: RewardsLeaderboardSnapshot }> {
+    const auth = await loadAuthState();
+    const headers: Record<string, string> = {};
+    if (auth.accessToken) {
+      headers.Authorization = `Bearer ${auth.accessToken}`;
+    }
+    const resp = await this.fetchImpl(
+      `${this.baseUrl}/v1/rewards/leaderboard?date=${encodeURIComponent(dateKey)}&board=${encodeURIComponent(board)}&limit=${limit}`,
+      { method: 'GET', headers },
+    );
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      leaderboard?: RewardsLeaderboardSnapshot;
+      message?: string;
+    };
+    if (!resp.ok || !data.leaderboard) {
+      throw new CloudApiError(
+        'LEADERBOARD_FETCH_FAILED',
+        data.message || `Leaderboard request failed (${resp.status})`,
+        resp.status,
+      );
+    }
+    return { leaderboard: data.leaderboard };
+  }
+
+  async recordRewardsEvent(params: {
+    type: 'checkin' | 'practice' | 'claim_goal';
+    date: string;
+    score?: number | null;
+  }): Promise<{
+    state: CheckinRewardsState;
+    pointsDelta: number;
+    milestoneBonus: number;
+    milestoneDays: number | null;
+    alreadyDone: boolean;
+    freezeConsumed: boolean;
+  }> {
+    return this.requestJson(
+      '/v1/rewards/event',
+      { method: 'POST', body: JSON.stringify(params) },
+      { requireAuth: true },
+    );
+  }
+
+  async redeemPointsReward(
+    rewardId: RewardItemId,
+    date: string,
+  ): Promise<{
+    state: CheckinRewardsState;
+    item: RewardCatalogItem;
+    entitlement?: EntitlementSnapshot;
+  }> {
+    const data = await this.requestJson<{
+      ok: boolean;
+      state: CheckinRewardsState;
+      item: RewardCatalogItem;
+      entitlement?: EntitlementSnapshot;
+    }>(
+      '/v1/rewards/redeem',
+      { method: 'POST', body: JSON.stringify({ rewardId, date }) },
+      { requireAuth: true },
+    );
+    if (data.entitlement) {
+      await this.patchLocalEntitlement(data.entitlement);
+    }
+    return { state: data.state, item: data.item, entitlement: data.entitlement };
   }
 }
 

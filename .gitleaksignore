@@ -1,0 +1,9 @@
+# Verified historical false positives in commit 91a9e75:
+# Public Google Cloud Text-to-Speech Chirp3-HD voice names (previously under property `key:`), not API keys.
+91a9e759c868c36cd2ce455d51c2f685b6212c1b:src/tts/voice-presets.ts:generic-api-key:11
+91a9e759c868c36cd2ce455d51c2f685b6212c1b:src/tts/voice-presets.ts:generic-api-key:12
+91a9e759c868c36cd2ce455d51c2f685b6212c1b:src/tts/voice-presets.ts:generic-api-key:13
+91a9e759c868c36cd2ce455d51c2f685b6212c1b:src/tts/voice-presets.ts:generic-api-key:14
+91a9e759c868c36cd2ce455d51c2f685b6212c1b:src/tts/voice-presets.ts:generic-api-key:15
+91a9e759c868c36cd2ce455d51c2f685b6212c1b:src/tts/voice-presets.ts:generic-api-key:16
+91a9e759c868c36cd2ce455d51c2f685b6212c1b:src/tts/voice-presets.ts:generic-api-key:17

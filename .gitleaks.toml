@@ -1,0 +1,11 @@
+title = "Shadolo gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist verified public Google Cloud TTS Chirp3-HD voice identifiers (not secrets)"
+regexTarget = "secret"
+regexes = [
+  '''^en-(?:US|GB)-Chirp3-HD-[A-Za-z]+$''',
+]

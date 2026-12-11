@@ -20,6 +20,30 @@ function extractArticleText(): { title: string; text: string; lang: string } {
   };
 }
 
+/**
+ * Prevents auto-capture from scraping Netflix profile/browse chrome or YouTube homepage UI
+ * as a fake text article when the user hasn't opened a video watch page yet.
+ */
+export function getNonWatchVideoPageError(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname;
+    if ((host === 'netflix.com' || host === 'www.netflix.com') && !/^\/watch\/\d+/i.test(path)) {
+      return '当前是 Netflix 浏览或账号选择页，请先点开一部影片播放页（netflix.com/watch/...）再载入字幕。';
+    }
+    if (
+      (host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com') &&
+      !/^\/(watch|shorts\/)/i.test(path)
+    ) {
+      return '当前是 YouTube 浏览页，请先打开具体视频播放页（youtube.com/watch...）再载入字幕。';
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function buildArticleExtractResponse(): {
   ok: boolean;
   payload?: {

@@ -1,5 +1,6 @@
 import type {
   CloudPlan,
+  DailyUsageRecordParams,
   DataStore,
   EntitlementRecord,
   OtpChallengeRecord,
@@ -8,6 +9,7 @@ import type {
   SyncRecord,
   UserProfileRecord,
 } from './types';
+import { RESERVED_REWARDS_LEDGER_ENTITY_ID } from './checkin-rewards';
 
 function buildInitialEntitlementPayload(
   userId: string,
@@ -119,12 +121,7 @@ export class SupabaseDataStore implements DataStore {
     };
   }
 
-  async getLatestOtp(email: string): Promise<OtpChallengeRecord | null> {
-    const rows = await this.rest<Array<Record<string, unknown>>>(
-      `/rest/v1/email_otp_codes?email=eq.${encodeURIComponent(email)}&order=created_at.desc&limit=1`,
-    );
-    const row = rows[0];
-    if (!row) return null;
+  private mapOtp(row: Record<string, unknown>): OtpChallengeRecord {
     return {
       id: String(row.id),
       email: String(row.email),
@@ -136,11 +133,31 @@ export class SupabaseDataStore implements DataStore {
     };
   }
 
-  async createOtp(email: string, codeHash: string, expiresAtIso: string): Promise<void> {
-    await this.rest('/rest/v1/email_otp_codes', {
+  async getLatestOtp(email: string): Promise<OtpChallengeRecord | null> {
+    const rows = await this.rest<Array<Record<string, unknown>>>(
+      `/rest/v1/email_otp_codes?email=eq.${encodeURIComponent(email)}&order=created_at.desc&limit=1`,
+    );
+    const row = rows[0];
+    return row ? this.mapOtp(row) : null;
+  }
+
+  async createOtp(email: string, codeHash: string, expiresAtIso: string): Promise<OtpChallengeRecord> {
+    const rows = await this.rest<Array<Record<string, unknown>>>('/rest/v1/email_otp_codes', {
       method: 'POST',
+      headers: { Prefer: 'return=representation' },
       body: JSON.stringify({ email, code_hash: codeHash, expires_at: expiresAtIso }),
     });
+    const row = Array.isArray(rows) ? rows[0] : undefined;
+    if (row) return this.mapOtp(row);
+    return {
+      id: '',
+      email,
+      codeHash,
+      expiresAt: expiresAtIso,
+      attempts: 0,
+      consumedAt: null,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async incrementOtpAttempts(id: string): Promise<number> {
@@ -155,11 +172,17 @@ export class SupabaseDataStore implements DataStore {
     return next;
   }
 
-  async consumeOtp(id: string): Promise<void> {
-    await this.rest(`/rest/v1/email_otp_codes?id=eq.${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ consumed_at: new Date().toISOString() }),
-    });
+  async consumeOtp(id: string): Promise<boolean> {
+    const nowIso = new Date().toISOString();
+    const rows = await this.rest<Array<{ id?: string }>>(
+      `/rest/v1/email_otp_codes?id=eq.${encodeURIComponent(id)}&consumed_at=is.null&attempts=lt.5&expires_at=gt.${encodeURIComponent(nowIso)}&select=id`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ consumed_at: nowIso }),
+      },
+    );
+    return Array.isArray(rows) && rows.length > 0;
   }
 
   private async ensureAuthUserId(email: string): Promise<string> {
@@ -190,49 +213,110 @@ export class SupabaseDataStore implements DataStore {
     return fpRows.length > 0;
   }
 
+  async findExistingUserByEmail(
+    email: string,
+  ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord } | null> {
+    const existingProfiles = await this.rest<Array<Record<string, unknown>>>(
+      `/rest/v1/user_profiles?email=eq.${encodeURIComponent(email)}&limit=1`,
+    );
+    if (!existingProfiles[0]) return null;
+    const profile = this.mapProfile(existingProfiles[0]);
+    const entRows = await this.rest<Array<Record<string, unknown>>>(
+      `/rest/v1/user_entitlements?user_id=eq.${encodeURIComponent(profile.userId)}&limit=1`,
+    );
+    if (!entRows[0]) return null;
+    return { profile, entitlement: this.mapEntitlement(entRows[0]) };
+  }
+
+  private async lookupProfileAndFingerprint(
+    email: string,
+    installFingerprint: string | null,
+  ): Promise<{ existingProfile: UserProfileRecord | null; fingerprintClaimed: boolean }> {
+    if (!installFingerprint) {
+      const rows = await this.rest<Array<Record<string, unknown>>>(
+        `/rest/v1/user_profiles?email=eq.${encodeURIComponent(email)}&limit=1`,
+      );
+      return { existingProfile: rows[0] ? this.mapProfile(rows[0]) : null, fingerprintClaimed: false };
+    }
+
+    const orExpr = `(email.eq.${encodeURIComponent(JSON.stringify(email))},install_fingerprint.eq.${encodeURIComponent(JSON.stringify(installFingerprint))})`;
+    const rows = await this.rest<Array<Record<string, unknown>>>(
+      `/rest/v1/user_profiles?or=${orExpr}&limit=20`,
+    );
+    const emailLower = email.toLowerCase();
+    const matchedProfile = rows.find((r) => String(r.email ?? '').toLowerCase() === emailLower);
+    const fingerprintClaimed = rows.some((r) => String(r.install_fingerprint ?? '') === installFingerprint);
+    if (matchedProfile) {
+      return { existingProfile: this.mapProfile(matchedProfile), fingerprintClaimed };
+    }
+    if (rows.length >= 20) {
+      const exactRows = await this.rest<Array<Record<string, unknown>>>(
+        `/rest/v1/user_profiles?email=eq.${encodeURIComponent(email)}&limit=1`,
+      );
+      return {
+        existingProfile: exactRows[0] ? this.mapProfile(exactRows[0]) : null,
+        fingerprintClaimed,
+      };
+    }
+    return { existingProfile: null, fingerprintClaimed };
+  }
+
   async findOrCreateUserByEmail(
     email: string,
     installFingerprint: string | null,
     trialPolicy: { days: number; ttsCharsLimit: number; asrSecondsLimit: number },
+    options?: { knownNewUser?: boolean },
   ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord; isNewUser: boolean }> {
-    const existingProfiles = await this.rest<Array<Record<string, unknown>>>(
-      `/rest/v1/user_profiles?email=eq.${encodeURIComponent(email)}&limit=1`,
-    );
-    if (existingProfiles[0]) {
-      const profile = this.mapProfile(existingProfiles[0]);
-      const entRows = await this.rest<Array<Record<string, unknown>>>(
-        `/rest/v1/user_entitlements?user_id=eq.${encodeURIComponent(profile.userId)}&limit=1`,
-      );
-      if (entRows[0]) {
-        return { profile, entitlement: this.mapEntitlement(entRows[0]), isNewUser: false };
+    let fingerprintClaimed: boolean;
+    let userId: string;
+
+    if (options?.knownNewUser) {
+      [userId, fingerprintClaimed] = await Promise.all([
+        this.ensureAuthUserId(email),
+        this.isFingerprintClaimed(installFingerprint),
+      ]);
+    } else {
+      const lookup = await this.lookupProfileAndFingerprint(email, installFingerprint);
+      if (lookup.existingProfile) {
+        const entRows = await this.rest<Array<Record<string, unknown>>>(
+          `/rest/v1/user_entitlements?user_id=eq.${encodeURIComponent(lookup.existingProfile.userId)}&limit=1`,
+        );
+        if (entRows[0]) {
+          return {
+            profile: lookup.existingProfile,
+            entitlement: this.mapEntitlement(entRows[0]),
+            isNewUser: false,
+          };
+        }
       }
+      fingerprintClaimed = lookup.fingerprintClaimed;
+      userId = lookup.existingProfile?.userId ?? (await this.ensureAuthUserId(email));
     }
 
-    const userId = await this.ensureAuthUserId(email);
-    const fingerprintClaimed = await this.isFingerprintClaimed(installFingerprint);
     const now = new Date();
     const nowIso = now.toISOString();
     const trialEndsAt = new Date(now.getTime() + trialPolicy.days * 24 * 3600 * 1000).toISOString();
 
-    const [profileRow] = await this.rest<Array<Record<string, unknown>>>('/rest/v1/user_profiles', {
-      method: 'POST',
-      headers: { Prefer: 'return=representation,resolution=merge-duplicates' },
-      body: JSON.stringify({
-        user_id: userId,
-        email,
-        install_fingerprint: installFingerprint,
-        onboarding_completed: false,
-        preferred_source: 'youtube',
+    const [[profileRow], [entRow]] = await Promise.all([
+      this.rest<Array<Record<string, unknown>>>('/rest/v1/user_profiles', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation,resolution=merge-duplicates' },
+        body: JSON.stringify({
+          user_id: userId,
+          email,
+          install_fingerprint: installFingerprint,
+          onboarding_completed: false,
+          preferred_source: 'youtube',
+        }),
       }),
-    });
-
-    const [entRow] = await this.rest<Array<Record<string, unknown>>>('/rest/v1/user_entitlements', {
-      method: 'POST',
-      headers: { Prefer: 'return=representation,resolution=merge-duplicates' },
-      body: JSON.stringify(
-        buildInitialEntitlementPayload(userId, fingerprintClaimed, nowIso, trialEndsAt, trialPolicy),
-      ),
-    });
+      this.rest<Array<Record<string, unknown>>>('/rest/v1/user_entitlements', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation,resolution=merge-duplicates' },
+        body: JSON.stringify(
+          buildInitialEntitlementPayload(userId, fingerprintClaimed, nowIso, trialEndsAt, trialPolicy),
+        ),
+      }),
+    ]);
 
     return {
       profile: this.mapProfile(profileRow),
@@ -302,14 +386,7 @@ export class SupabaseDataStore implements DataStore {
     };
   }
 
-  async recordDailyUsage(params: {
-    userId: string;
-    ttsChars: number;
-    ttsCacheHit: boolean;
-    asrSeconds: number;
-    providerTts: string;
-    providerAsr: string;
-  }): Promise<void> {
+  async recordDailyUsage(params: DailyUsageRecordParams): Promise<void> {
     const day = new Date().toISOString().slice(0, 10);
     const uid = encodeURIComponent(params.userId);
     const existing = await this.rest<Array<Record<string, unknown>>>(
@@ -363,13 +440,15 @@ export class SupabaseDataStore implements DataStore {
     const rows = await this.rest<Array<Record<string, unknown>>>(
       `/rest/v1/user_sync_records?user_id=eq.${encodeURIComponent(userId)}&updated_at_ms=gt.${Math.max(0, Math.floor(sinceMs))}&order=updated_at_ms.asc&limit=500`,
     );
-    return rows.map((row) => ({
-      entityType: String(row.entity_type) as SyncRecord['entityType'],
-      entityId: String(row.entity_id),
-      payload: (row.payload as Record<string, unknown>) ?? {},
-      updatedAtMs: Number(row.updated_at_ms ?? 0),
-      deletedAtMs: row.deleted_at_ms != null ? Number(row.deleted_at_ms) : null,
-    }));
+    return rows
+      .filter((row) => !String(row.entity_id ?? '').startsWith('__shadolo_'))
+      .map((row) => ({
+        entityType: String(row.entity_type) as SyncRecord['entityType'],
+        entityId: String(row.entity_id),
+        payload: (row.payload as Record<string, unknown>) ?? {},
+        updatedAtMs: Number(row.updated_at_ms ?? 0),
+        deletedAtMs: row.deleted_at_ms != null ? Number(row.deleted_at_ms) : null,
+      }));
   }
 
   async pushSyncRecords(userId: string, records: SyncRecord[]): Promise<{ accepted: number; skipped: number }> {
@@ -434,5 +513,98 @@ export class SupabaseDataStore implements DataStore {
       method: 'PATCH',
       body: JSON.stringify({ trial_reminder_sent: true, updated_at: new Date().toISOString() }),
     });
+  }
+
+  async getRewardsLedger(userId: string): Promise<Record<string, unknown> | null> {
+    const rows = await this.rest<Array<{ payload?: Record<string, unknown> }>>(
+      `/rest/v1/user_sync_records?user_id=eq.${encodeURIComponent(userId)}&entity_type=eq.settings_pref&entity_id=eq.${encodeURIComponent(RESERVED_REWARDS_LEDGER_ENTITY_ID)}&select=payload&limit=1`,
+    );
+    return rows[0]?.payload ?? null;
+  }
+
+  async saveRewardsLedger(userId: string, ledger: Record<string, unknown>): Promise<void> {
+    await this.rest('/rest/v1/user_sync_records?on_conflict=user_id,entity_type,entity_id', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates' },
+      body: JSON.stringify({
+        user_id: userId,
+        entity_type: 'settings_pref',
+        entity_id: RESERVED_REWARDS_LEDGER_ENTITY_ID,
+        payload: ledger,
+        updated_at_ms: Date.now(),
+        deleted_at_ms: null,
+      }),
+    });
+  }
+
+  async listAllRewardsLedgers(): Promise<
+    Array<{ userId: string; email: string | null; ledger: Record<string, unknown> }>
+  > {
+    const [ledgerRows, profileRows] = await Promise.all([
+      this.rest<Array<{ user_id?: string; payload?: Record<string, unknown> }>>(
+        `/rest/v1/user_sync_records?entity_type=eq.settings_pref&entity_id=eq.${encodeURIComponent(RESERVED_REWARDS_LEDGER_ENTITY_ID)}&deleted_at_ms=is.null&select=user_id,payload&limit=500`,
+      ),
+      this.rest<Array<{ user_id?: string; email?: string }>>(
+        '/rest/v1/user_profiles?select=user_id,email&limit=1000',
+      ).catch(() => []),
+    ]);
+
+    const emailByUser = new Map<string, string>();
+    for (const p of profileRows) {
+      if (p.user_id && p.email) {
+        emailByUser.set(String(p.user_id), String(p.email));
+      }
+    }
+
+    const out: Array<{ userId: string; email: string | null; ledger: Record<string, unknown> }> = [];
+    for (const row of ledgerRows) {
+      if (!row.user_id || !row.payload) continue;
+      const userId = String(row.user_id);
+      out.push({
+        userId,
+        email: emailByUser.get(userId) ?? null,
+        ledger: row.payload,
+      });
+    }
+    return out;
+  }
+
+  async grantProDurationDays(userId: string, days: number): Promise<EntitlementRecord | null> {
+    if (days <= 0) return null;
+    const rows = await this.rest<Array<Record<string, unknown>>>(
+      `/rest/v1/user_entitlements?user_id=eq.${encodeURIComponent(userId)}&limit=1`,
+    );
+    const current = rows[0] ? this.mapEntitlement(rows[0]) : null;
+    if (!current) return null;
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const currentProEnd = current.proExpiresAt ? Date.parse(current.proExpiresAt) : 0;
+    const currentTrialEnd = current.trialEndsAt ? Date.parse(current.trialEndsAt) : 0;
+    const baseMs = Math.max(nowMs, currentProEnd, currentTrialEnd);
+    const nextPlan: CloudPlan = current.plan === 'pro_annual' ? 'pro_annual' : 'pro_monthly';
+
+    const patch: Record<string, unknown> = {
+      plan: nextPlan,
+      pro_expires_at: new Date(baseMs + days * 24 * 3600 * 1000).toISOString(),
+      tts_chars_limit: Math.max(current.ttsCharsLimit, 200_000),
+      asr_seconds_limit: Math.max(current.asrSecondsLimit, 36_000),
+      updated_at: nowIso,
+    };
+    if (current.plan === 'free') {
+      patch.tts_chars_used = 0;
+      patch.asr_seconds_used = 0;
+      patch.quota_period_start = nowIso;
+    }
+
+    const updatedRows = await this.rest<Array<Record<string, unknown>>>(
+      `/rest/v1/user_entitlements?user_id=eq.${encodeURIComponent(userId)}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(patch),
+      },
+    );
+    return updatedRows[0] ? this.mapEntitlement(updatedRows[0]) : null;
   }
 }

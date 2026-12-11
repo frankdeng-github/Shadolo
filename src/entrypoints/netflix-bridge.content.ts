@@ -114,6 +114,35 @@ function ensureManualSeekListener(pb: SegmentPlaybackState): void {
   });
 }
 
+function syncNetflixAdState(pb: SegmentPlaybackState, livePlayer: NetflixPlayerApi | null): boolean {
+  const adNow = isNetflixAdPlaying(livePlayer);
+  if (adNow !== pb.lastAdPlaying) {
+    pb.lastAdPlaying = adNow;
+    emitBridgeEvent({ kind: 'adState', isAdPlaying: adNow });
+  }
+  return adNow;
+}
+
+function isSeekWindowSettled(
+  nowMs: number,
+  safeStartMs: number,
+  safeEndMs: number,
+  seekStartedAt: number,
+): boolean {
+  const withinWindow = nowMs >= Math.max(0, safeStartMs - 650) && nowMs < safeEndMs - 60;
+  return withinWindow || performance.now() - seekStartedAt >= 1500;
+}
+
+function shouldFinishSegmentPlayback(
+  adNow: boolean,
+  livePlayer: NetflixPlayerApi | null,
+  liveVideo: HTMLVideoElement | null,
+  nowMs: number,
+  safeEndMs: number,
+): boolean {
+  return !adNow && !readIsPaused(livePlayer, liveVideo) && nowMs >= safeEndMs;
+}
+
 function playNetflixSegment(
   pb: SegmentPlaybackState,
   startMs: number,
@@ -156,44 +185,36 @@ function playNetflixSegment(
     }
   };
 
-  const checkFrame = () => {
-    if (cancelled) return;
+  const evaluateFrame = (): 'stop' | 'continue' => {
     if (activeMovieId && extractNetflixMovieId(location.href) !== activeMovieId) {
       stopWatchingSegment(pb);
-      return;
+      return 'stop';
     }
-
     const livePlayer = getNetflixPlayer(activeMovieId) ?? player;
     const liveVideo = getVideoElement() ?? video;
-    const adNow = isNetflixAdPlaying(livePlayer);
-    if (adNow !== pb.lastAdPlaying) {
-      pb.lastAdPlaying = adNow;
-      emitBridgeEvent({ kind: 'adState', isAdPlaying: adNow });
-    }
-    if (liveVideo?.seeking) {
-      scheduleNext();
-      return;
-    }
+    const adNow = syncNetflixAdState(pb, livePlayer);
+    if (liveVideo?.seeking) return 'continue';
 
     const nowMs = readCurrentTimeMs(livePlayer, liveVideo);
     if (!seekSettled) {
-      const withinWindow = nowMs >= Math.max(0, safeStartMs - 650) && nowMs < safeEndMs - 60;
-      if (!withinWindow && performance.now() - seekStartedAt < 1500) {
-        scheduleNext();
-        return;
-      }
+      if (!isSeekWindowSettled(nowMs, safeStartMs, safeEndMs, seekStartedAt)) return 'continue';
       seekSettled = true;
       pb.internalSeeking = false;
       applyPlaybackRate(livePlayer, liveVideo, rate);
     }
 
-    if (!adNow && !readIsPaused(livePlayer, liveVideo) && nowMs >= safeEndMs) {
+    if (shouldFinishSegmentPlayback(adNow, livePlayer, liveVideo, nowMs, safeEndMs)) {
       pausePlayerOrVideo(livePlayer, liveVideo);
       stopWatchingSegment(pb);
       emitBridgeEvent({ kind: 'segmentEnded', startMs: safeStartMs, endMs: safeEndMs });
-      return;
+      return 'stop';
     }
-    scheduleNext();
+    return 'continue';
+  };
+
+  const checkFrame = () => {
+    if (cancelled) return;
+    if (evaluateFrame() === 'continue') scheduleNext();
   };
 
   scheduleNext();

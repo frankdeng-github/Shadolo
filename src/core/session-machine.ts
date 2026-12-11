@@ -55,7 +55,8 @@ export type SessionAction =
   | { type: 'JUMP_TO_UNIT'; index: number }
   | { type: 'SET_AD_PAUSED'; isAdPaused: boolean }
   | { type: 'SET_ERROR'; message: string }
-  | { type: 'STOP' };
+  | { type: 'STOP' }
+  | { type: 'CLEAR_SESSION' };
 
 export function createInitialSessionState(overrides?: Partial<SessionState>): SessionState {
   return {
@@ -251,6 +252,25 @@ function reduceNavigationOrSetting(state: SessionState, action: SessionAction): 
       };
     case 'STOP':
       return { ...state, phase: 'idle', pttActive: false, attemptToken: state.attemptToken + 1, liveTranscript: '' };
+    case 'CLEAR_SESSION':
+      return {
+        ...state,
+        sessionId: null,
+        units: [],
+        currentIndex: 0,
+        phase: 'idle',
+        loopIteration: 1,
+        attemptToken: state.attemptToken + 1,
+        pttActive: false,
+        isAdPaused: false,
+        liveTranscript: '',
+        latestScore: null,
+        scoresByIndex: {},
+        comboStreak: 0,
+        bestComboStreak: 0,
+        lastComboUnitIndex: null,
+        errorMessage: null,
+      };
     default:
       return state;
   }

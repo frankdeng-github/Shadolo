@@ -1,14 +1,14 @@
 import React from 'react';
 import {
-  AlertCircle,
-  CheckCircle2,
-  Loader2,
-  Mic,
+  ArrowsClockwise,
+  CheckCircle,
+  CircleNotch,
+  Microphone,
   Play,
-  RefreshCw,
-  Square,
-  Volume2,
-} from 'lucide-react';
+  SpeakerHigh,
+  Stop,
+  WarningCircle,
+} from '@phosphor-icons/react';
 import type { UiLocale } from '../../core/types';
 import { pickLocaleText } from '../../core/i18n';
 import type { RecordingResult } from '../../audio/recorder';
@@ -42,17 +42,17 @@ const HardwareVerdictBanner: React.FC<{
   const bg = micHardwareOk
     ? 'var(--semantic-correct-soft)'
     : micSeemsSilent
-      ? 'var(--semantic-close-soft)'
+      ? 'var(--accent-highlight-soft)'
       : 'var(--bg-surface)';
   const border = micHardwareOk
     ? 'var(--semantic-correct)'
     : micSeemsSilent
-      ? 'var(--semantic-close)'
+      ? 'var(--accent-highlight)'
       : 'var(--border-subtle)';
   const color = micHardwareOk
     ? 'var(--semantic-correct)'
     : micSeemsSilent
-      ? 'var(--semantic-close)'
+      ? 'var(--accent-highlight-ink)'
       : 'var(--text-secondary)';
 
   const message = micHardwareOk
@@ -75,13 +75,13 @@ const HardwareVerdictBanner: React.FC<{
 
   return (
     <div
-      className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px]"
+      className="flex items-start gap-2 rounded-2xl border px-3 py-2.5 text-[12px] font-medium"
       style={{ backgroundColor: bg, borderColor: border, color }}
     >
       {micHardwareOk ? (
-        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+        <CheckCircle className="mt-0.5 h-4 w-4 shrink-0" weight="duotone" />
       ) : (
-        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+        <WarningCircle className="mt-0.5 h-4 w-4 shrink-0" weight="duotone" />
       )}
       <span>{message}</span>
     </div>
@@ -98,41 +98,38 @@ const TestClipCard: React.FC<{
 }> = ({ locale, testClip, playProgress, asrChecking, asrResult, onPlay }) => {
   const clipHealthy = testClip.peakLevel >= 0.04;
   return (
-    <div
-      className="space-y-2.5 rounded-xl border p-3"
-      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-    >
+    <div className="q-card space-y-2.5 p-3">
       <div className="flex items-center gap-2.5">
         <button
           type="button"
           onClick={onPlay}
           className="tactile-btn inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-          style={{ backgroundColor: 'var(--accent-record-soft)', color: 'var(--accent-record)' }}
+          style={{ backgroundColor: 'var(--accent-record-soft)', color: 'var(--accent-record-ink)' }}
           aria-label="Play test recording"
         >
-          <Play className="h-3.5 w-3.5" fill="currentColor" />
+          <Play className="h-3.5 w-3.5" weight="fill" />
         </button>
         <div className="flex-1">
           <WaveformBars
-            peaks={testClip.peaks.slice(0, 40)}
+            peaks={testClip.peaks.slice(0, 36)}
             progress={playProgress || 1}
             accent="record"
-            height={28}
+            height={26}
           />
         </div>
-        <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+        <span className="font-mono-tabular text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
           {(testClip.durationMs / 1000).toFixed(1)}s
         </span>
       </div>
 
       <div
         className="flex items-center gap-1.5 text-[12px]"
-        style={{ color: clipHealthy ? 'var(--semantic-correct)' : 'var(--semantic-close)' }}
+        style={{ color: clipHealthy ? 'var(--semantic-correct)' : 'var(--accent-highlight-ink)' }}
       >
         {clipHealthy ? (
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+          <CheckCircle className="h-4 w-4 shrink-0" weight="duotone" />
         ) : (
-          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          <WarningCircle className="h-4 w-4 shrink-0" weight="duotone" />
         )}
         <span>
           {clipHealthy
@@ -151,23 +148,23 @@ const TestClipCard: React.FC<{
 
       {asrChecking && (
         <div className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <CircleNotch className="h-4 w-4 animate-spin" weight="bold" />
           <span>{pickLocaleText(locale, '正在测试云端语音识别接口…', 'Testing cloud ASR endpoint…', ' · ')}</span>
         </div>
       )}
 
       {asrResult && (
         <div
-          className="flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px]"
+          className="flex items-start gap-1.5 rounded-xl px-2.5 py-2 text-[12px]"
           style={{
             backgroundColor: asrResult.ok ? 'var(--semantic-correct-soft)' : 'var(--semantic-missed-soft)',
             color: asrResult.ok ? 'var(--semantic-correct)' : 'var(--semantic-missed)',
           }}
         >
           {asrResult.ok ? (
-            <Volume2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <SpeakerHigh className="mt-0.5 h-4 w-4 shrink-0" weight="duotone" />
           ) : (
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <WarningCircle className="mt-0.5 h-4 w-4 shrink-0" weight="duotone" />
           )}
           <span className="break-words">
             {asrResult.ok
@@ -199,21 +196,21 @@ export const MicHardwareSection: React.FC<MicHardwareSectionProps> = ({
   onPlayTestClip,
 }) => (
   <div
-    className="space-y-3.5 rounded-xl border p-4"
+    className="space-y-3.5 rounded-2xl border p-4"
     style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
   >
     <div className="flex items-center justify-between gap-2">
-      <label htmlFor="shadolo-mic-select" className="text-[13px] font-medium">
+      <label htmlFor="shadolo-mic-select" className="text-[13px] font-bold">
         {pickLocaleText(locale, '2. 麦克风硬件检测', '2. Microphone Hardware Check', ' · ')}
       </label>
       <button
         type="button"
         onClick={onRefreshDevices}
         aria-label="Refresh microphone list"
-        className="tactile-btn hover-surface inline-flex h-7 w-7 items-center justify-center rounded-lg border"
-        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+        className="tactile-btn hover-surface inline-flex h-8 w-8 items-center justify-center rounded-full border"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
       >
-        <RefreshCw className="h-3.5 w-3.5" />
+        <ArrowsClockwise className="h-4 w-4" weight="duotone" />
       </button>
     </div>
 
@@ -221,7 +218,7 @@ export const MicHardwareSection: React.FC<MicHardwareSectionProps> = ({
       id="shadolo-mic-select"
       value={selectedMicDeviceId}
       onChange={(e) => onSelectDevice(e.target.value)}
-      className="h-9 w-full rounded-lg border px-2.5 text-[12.5px]"
+      className="h-10 w-full rounded-xl border px-3 text-[12.5px] font-medium"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
@@ -239,7 +236,7 @@ export const MicHardwareSection: React.FC<MicHardwareSectionProps> = ({
     <div className="space-y-1.5">
       <div className="flex items-center justify-between text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
         <span>{pickLocaleText(locale, '实时音量（当前 / 峰值）', 'Live Input (Now / Peak)', ' · ')}</span>
-        <span className="font-mono-tabular">
+        <span className="font-mono-tabular font-semibold">
           {Math.round(liveLevel * 100)}% / Peak {Math.round(peakDetected * 100)}%
         </span>
       </div>
@@ -255,20 +252,17 @@ export const MicHardwareSection: React.FC<MicHardwareSectionProps> = ({
 
     <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[12.5px] font-medium">
+        <span className="text-[12.5px] font-bold">
           {pickLocaleText(locale, '3. 试录回放与云端识别验测', '3. Record Playback & ASR Check', ' · ')}
         </span>
         <button
           type="button"
           onClick={onToggleTestRecord}
-          className="tactile-btn inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-medium"
-          style={{
-            backgroundColor: isTestingRec ? 'var(--accent-record)' : 'var(--bg-surface)',
-            color: isTestingRec ? '#FFFFFF' : 'var(--text-primary)',
-            border: isTestingRec ? 'none' : '1px solid var(--border-strong)',
-          }}
+          className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-3.5 text-[12px] ${
+            isTestingRec ? 'q-button-record' : 'q-button'
+          }`}
         >
-          {isTestingRec ? <Square className="h-3 w-3" fill="currentColor" /> : <Mic className="h-3.5 w-3.5" />}
+          {isTestingRec ? <Stop className="h-3.5 w-3.5" weight="fill" /> : <Microphone className="h-4 w-4" weight="duotone" />}
           <span>
             {isTestingRec
               ? pickLocaleText(locale, '停止试录', 'Stop', ' · ')

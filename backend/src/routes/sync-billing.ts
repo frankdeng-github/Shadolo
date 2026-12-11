@@ -1,5 +1,5 @@
 import type { SyncEntityType, SyncRecord } from '../types';
-import type { BackendApp, EntitlementWarmCache, RequireAuthMiddleware } from '../cache';
+import type { AuthWarmCache, BackendApp, EntitlementWarmCache, RequireAuthMiddleware } from '../cache';
 import type { ResolveDepsFn } from './auth';
 
 const ALLOWED_SYNC_ENTITIES = new Set<SyncEntityType>([
@@ -25,12 +25,13 @@ function mapRedeemError(reason: string): string {
 function sanitizeSyncBatch(incoming: SyncRecord[]): SyncRecord[] {
   const sanitized: SyncRecord[] = [];
   for (const rec of incoming) {
-    if (!rec || !ALLOWED_SYNC_ENTITIES.has(rec.entityType) || !rec.entityId?.trim()) {
+    const cleanId = rec?.entityId?.trim() ?? '';
+    if (!rec || !ALLOWED_SYNC_ENTITIES.has(rec.entityType) || !cleanId || cleanId.startsWith('__shadolo_')) {
       continue;
     }
     sanitized.push({
       entityType: rec.entityType,
-      entityId: rec.entityId.trim().slice(0, 200),
+      entityId: cleanId.slice(0, 200),
       payload: typeof rec.payload === 'object' && rec.payload !== null ? rec.payload : {},
       updatedAtMs: Math.max(0, Number(rec.updatedAtMs || Date.now())),
       deletedAtMs: rec.deletedAtMs != null ? Number(rec.deletedAtMs) : null,
@@ -44,6 +45,7 @@ export function registerSyncAndBillingRoutes(
   requireAuth: RequireAuthMiddleware,
   resolveDeps: ResolveDepsFn,
   warmCache: EntitlementWarmCache,
+  authWarmCache: AuthWarmCache,
 ): void {
   app.post('/v1/sync/pull', requireAuth, async (c) => {
     const { store } = resolveDeps(c.env);
@@ -79,6 +81,7 @@ export function registerSyncAndBillingRoutes(
       return c.json({ error: result.reason, message: mapRedeemError(result.reason) }, 400);
     }
     warmCache.set(result.entitlement);
+    authWarmCache.invalidateUserById(session.sub);
     return c.json({ ok: true, entitlement: result.entitlement });
   });
 }

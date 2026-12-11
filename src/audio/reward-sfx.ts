@@ -1,12 +1,17 @@
 import type { RewardEvaluation, RewardVoiceClip } from '../core/rewards';
 import { logIgnoredError } from '../core/log';
+import {
+  ALL_VOICE_CLIPS,
+  getTierChimeSpec,
+  GRADUATED_CHIME_NOTES,
+  REWARD_PREVIEW_LADDER,
+  SESSION_COMPLETE_NOTES,
+  shiftFrequencyBySemitones,
+  VOICE_FALLBACK_TEXT,
+  type ChimeNote,
+} from './reward-chimes';
 
-interface ChimeNote {
-  hz: number;
-  offsetSec: number;
-  durSec: number;
-  gain: number;
-}
+export { shiftFrequencyBySemitones };
 
 interface ActiveVoiceGroup {
   masterGain: GainNode;
@@ -14,37 +19,9 @@ interface ActiveVoiceGroup {
   cleanupTimer: ReturnType<typeof setTimeout> | null;
 }
 
-const NOTE_C5 = 523.25;
-const NOTE_E5 = 659.25;
-const NOTE_G5 = 783.99;
-const NOTE_B5 = 987.77;
-const NOTE_C6 = 1046.5;
-const NOTE_E6 = 1318.51;
-
 const CHIME_HEADROOM = 0.5;
 const VOICE_HEADROOM = 0.92;
 const STOP_FADE_SEC = 0.025;
-
-const ALL_VOICE_CLIPS: RewardVoiceClip[] = [
-  'good',
-  'great',
-  'awesome',
-  'perfect',
-  'unbelievable',
-];
-
-const VOICE_FALLBACK_TEXT: Record<RewardVoiceClip, string> = {
-  good: 'Good!',
-  great: 'Great!',
-  awesome: 'Awesome!',
-  perfect: 'Perfect!',
-  unbelievable: 'Unbelievable!',
-};
-
-export function shiftFrequencyBySemitones(baseHz: number, semitones: number): number {
-  if (!semitones) return baseHz;
-  return baseHz * Math.pow(2, semitones / 12);
-}
 
 function resolveSfxUrl(clip: RewardVoiceClip): string {
   const rel = `/sfx/${clip}.mp3`;
@@ -52,6 +29,32 @@ function resolveSfxUrl(clip: RewardVoiceClip): string {
     return chrome.runtime.getURL(rel);
   }
   return rel;
+}
+
+function scheduleOscillatorVoice(
+  ctx: AudioContext,
+  destination: AudioNode,
+  params: {
+    type: OscillatorType;
+    freq: number;
+    start: number;
+    end: number;
+    attackSec: number;
+    peakGain: number;
+  },
+): OscillatorNode {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = params.type;
+  osc.frequency.setValueAtTime(params.freq, params.start);
+  gain.gain.setValueAtTime(0.0001, params.start);
+  gain.gain.linearRampToValueAtTime(params.peakGain, params.start + params.attackSec);
+  gain.gain.exponentialRampToValueAtTime(0.0001, params.end);
+  osc.connect(gain);
+  gain.connect(destination);
+  osc.start(params.start);
+  osc.stop(params.end + 0.02);
+  return osc;
 }
 
 /**
@@ -73,9 +76,7 @@ export class RewardSoundEngine {
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
-    if (this.ctx && this.ctx.state !== 'closed') {
-      return this.ctx;
-    }
+    if (this.ctx && this.ctx.state !== 'closed') return this.ctx;
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -164,37 +165,26 @@ export class RewardSoundEngine {
         maxEndOffset = note.offsetSec + note.durSec;
       }
 
-      // Fundamental sine body
-      const fundOsc = ctx.createOscillator();
-      const fundGain = ctx.createGain();
-      fundOsc.type = 'sine';
-      fundOsc.frequency.setValueAtTime(freq, start);
-      fundGain.gain.setValueAtTime(0.0001, start);
-      fundGain.gain.linearRampToValueAtTime(note.gain * chimeGainScale, start + 0.008);
-      fundGain.gain.exponentialRampToValueAtTime(0.0001, end);
-      fundOsc.connect(fundGain);
-      fundGain.connect(filter);
-      fundOsc.start(start);
-      fundOsc.stop(end + 0.02);
-      sources.push(fundOsc);
-
-      // Crisp bell overtone
-      const overOsc = ctx.createOscillator();
-      const overGain = ctx.createGain();
-      overOsc.type = 'triangle';
-      overOsc.frequency.setValueAtTime(freq * 2, start);
-      const overEnd = start + note.durSec * 0.55;
-      overGain.gain.setValueAtTime(0.0001, start);
-      overGain.gain.linearRampToValueAtTime(note.gain * chimeGainScale * 0.2, start + 0.006);
-      overGain.gain.exponentialRampToValueAtTime(0.0001, overEnd);
-      overOsc.connect(overGain);
-      overGain.connect(filter);
-      overOsc.start(start);
-      overOsc.stop(overEnd + 0.02);
-      sources.push(overOsc);
+      sources.push(
+        scheduleOscillatorVoice(ctx, filter, {
+          type: 'sine',
+          freq,
+          start,
+          end,
+          attackSec: 0.008,
+          peakGain: note.gain * chimeGainScale,
+        }),
+        scheduleOscillatorVoice(ctx, filter, {
+          type: 'triangle',
+          freq: freq * 2,
+          start,
+          end: start + note.durSec * 0.55,
+          attackSec: 0.006,
+          peakGain: note.gain * chimeGainScale * 0.2,
+        }),
+      );
     }
 
-    // Layer decoded neural voice callout cleanly right after initial bell attack
     if (voiceBuffer) {
       const voiceSrc = ctx.createBufferSource();
       const voiceGain = ctx.createGain();
@@ -205,18 +195,11 @@ export class RewardSoundEngine {
       voiceSrc.start(now + voiceOffsetSec);
       sources.push(voiceSrc);
       const voiceEndOffset = voiceOffsetSec + voiceBuffer.duration;
-      if (voiceEndOffset > maxEndOffset) {
-        maxEndOffset = voiceEndOffset;
-      }
+      if (voiceEndOffset > maxEndOffset) maxEndOffset = voiceEndOffset;
     }
 
-    const group: ActiveVoiceGroup = {
-      masterGain,
-      sources,
-      cleanupTimer: null,
-    };
+    const group: ActiveVoiceGroup = { masterGain, sources, cleanupTimer: null };
     this.activeGroups.add(group);
-
     group.cleanupTimer = setTimeout(() => {
       this.activeGroups.delete(group);
       try {
@@ -241,18 +224,14 @@ export class RewardSoundEngine {
           const audio = new Audio(resolveSfxUrl(clip));
           audio.volume = Math.max(0.05, Math.min(1, volume * VOICE_HEADROOM));
           this.activeHtmlAudio.add(audio);
-          const cleanup = () => {
-            this.activeHtmlAudio.delete(audio);
+          const cleanup = () => this.activeHtmlAudio.delete(audio);
+          const fallback = () => {
+            cleanup();
+            this.speakFallbackUtterance(clip, volume, seq);
           };
           audio.addEventListener('ended', cleanup, { once: true });
-          audio.addEventListener('error', () => {
-            cleanup();
-            this.speakFallbackUtterance(clip, volume, seq);
-          }, { once: true });
-          void audio.play().catch(() => {
-            cleanup();
-            this.speakFallbackUtterance(clip, volume, seq);
-          });
+          audio.addEventListener('error', fallback, { once: true });
+          void audio.play().catch(fallback);
           return;
         } catch (err) {
           logIgnoredError('reward-sfx:html-audio', err);
@@ -264,8 +243,7 @@ export class RewardSoundEngine {
     if (delayMs <= 0) {
       startVoice();
     } else {
-      const timer = setTimeout(startVoice, delayMs);
-      this.voiceDelayTimers.push(timer);
+      this.voiceDelayTimers.push(setTimeout(startVoice, delayMs));
     }
   }
 
@@ -297,11 +275,7 @@ export class RewardSoundEngine {
     const seq = ++this.playSeq;
     const ctx = this.ensureContext();
     const cachedVoice = voiceClip ? (this.bufferCache.get(voiceClip) ?? null) : null;
-
-    if (voiceClip && !cachedVoice) {
-      // Trigger preload for next attempt and play via HTMLAudioElement right away so zero delay!
-      void this.loadVoiceBuffer(voiceClip);
-    }
+    if (voiceClip && !cachedVoice) void this.loadVoiceBuffer(voiceClip);
 
     if (!ctx) {
       if (voiceClip) {
@@ -313,19 +287,11 @@ export class RewardSoundEngine {
     const triggerWebAudio = () => {
       if (seq !== this.playSeq) return;
       if (ctx.state === 'running') {
-        this.scheduleChimeAndVoice(
-          ctx,
-          notes,
-          clampedVol,
-          semitoneShift,
-          cachedVoice,
-          voiceOffsetSec,
-        );
+        this.scheduleChimeAndVoice(ctx, notes, clampedVol, semitoneShift, cachedVoice, voiceOffsetSec);
         if (voiceClip && !cachedVoice) {
           this.playHtmlVoiceFallback(voiceClip, clampedVol, Math.round(voiceOffsetSec * 1000), seq);
         }
       } else if (voiceClip) {
-        // If Chrome kept AudioContext suspended (e.g. non-gesture callback), still play voice!
         this.playHtmlVoiceFallback(voiceClip, clampedVol, 0, seq);
       }
     };
@@ -335,9 +301,7 @@ export class RewardSoundEngine {
         .resume()
         .then(triggerWebAudio)
         .catch(() => {
-          if (voiceClip) {
-            this.playHtmlVoiceFallback(voiceClip, clampedVol, 0, seq);
-          }
+          if (voiceClip) this.playHtmlVoiceFallback(voiceClip, clampedVol, 0, seq);
         });
     } else {
       triggerWebAudio();
@@ -346,177 +310,33 @@ export class RewardSoundEngine {
     return true;
   }
 
-  /**
-   * Play tiered reward chime + spoken neural voice callout ("Good!" / "Great!" / "Awesome!" / "Perfect!" / "Unbelievable!").
-   * Returns true if positive reward audio was triggered (false for retry / muted).
-   */
   playTier(evaluation: RewardEvaluation, volume: number): boolean {
-    if (evaluation.tier === 'retry') return false;
+    const spec = getTierChimeSpec(evaluation);
+    if (!spec) return false;
     this.stop();
-
-    const shift = evaluation.semitoneShift;
-    const voice = evaluation.voiceClip;
-
-    switch (evaluation.tier) {
-      case 'good':
-        return this.playNotesWithOptionalVoice(
-          [{ hz: NOTE_C5, offsetSec: 0, durSec: 0.19, gain: 0.9 }],
-          volume,
-          shift,
-          voice,
-          0.07,
-        );
-      case 'great':
-        return this.playNotesWithOptionalVoice(
-          [
-            { hz: NOTE_C5, offsetSec: 0, durSec: 0.16, gain: 0.85 },
-            { hz: NOTE_E5, offsetSec: 0.068, durSec: 0.22, gain: 1.0 },
-          ],
-          volume,
-          shift,
-          voice,
-          0.08,
-        );
-      case 'awesome':
-        return this.playNotesWithOptionalVoice(
-          [
-            { hz: NOTE_C5, offsetSec: 0, durSec: 0.16, gain: 0.8 },
-            { hz: NOTE_E5, offsetSec: 0.056, durSec: 0.18, gain: 0.9 },
-            { hz: NOTE_G5, offsetSec: 0.112, durSec: 0.25, gain: 1.0 },
-          ],
-          volume,
-          shift,
-          voice,
-          0.09,
-        );
-      case 'perfect': {
-        const notes: ChimeNote[] = [
-          { hz: NOTE_C5, offsetSec: 0, durSec: 0.17, gain: 0.78 },
-          { hz: NOTE_E5, offsetSec: 0.052, durSec: 0.19, gain: 0.86 },
-          { hz: NOTE_G5, offsetSec: 0.104, durSec: 0.23, gain: 0.94 },
-          { hz: NOTE_C6, offsetSec: 0.156, durSec: 0.3, gain: 1.0 },
-        ];
-        if (evaluation.isFlawless || voice === 'unbelievable') {
-          notes.push({ hz: NOTE_E6, offsetSec: 0.205, durSec: 0.26, gain: 0.56 });
-        }
-        return this.playNotesWithOptionalVoice(notes, volume, shift, voice, 0.1);
-      }
-    }
-  }
-
-  /**
-   * Subtle two-note unlock chime when a mistake word graduates after 2x consecutive matches.
-   */
-  playGraduated(volume: number): boolean {
     return this.playNotesWithOptionalVoice(
-      [
-        { hz: NOTE_G5, offsetSec: 0, durSec: 0.15, gain: 0.68 },
-        { hz: NOTE_C6, offsetSec: 0.072, durSec: 0.22, gain: 0.85 },
-      ],
+      spec.notes,
       volume,
-      0,
-      null,
+      evaluation.semitoneShift,
+      evaluation.voiceClip,
+      spec.voiceOffsetSec,
     );
   }
 
-  /**
-   * Warm studio resolution chord when completing the final sentence in a session.
-   */
+  playGraduated(volume: number): boolean {
+    return this.playNotesWithOptionalVoice(GRADUATED_CHIME_NOTES, volume, 0, null);
+  }
+
   playSessionComplete(volume: number): boolean {
     this.stop();
-    return this.playNotesWithOptionalVoice(
-      [
-        { hz: NOTE_C5, offsetSec: 0, durSec: 0.22, gain: 0.75 },
-        { hz: NOTE_E5, offsetSec: 0.065, durSec: 0.24, gain: 0.84 },
-        { hz: NOTE_G5, offsetSec: 0.13, durSec: 0.28, gain: 0.92 },
-        { hz: NOTE_B5, offsetSec: 0.195, durSec: 0.28, gain: 0.82 },
-        { hz: NOTE_C6, offsetSec: 0.26, durSec: 0.36, gain: 1.0 },
-      ],
-      volume,
-      0,
-      null,
-    );
+    return this.playNotesWithOptionalVoice(SESSION_COMPLETE_NOTES, volume, 0, null);
   }
 
-  /**
-   * Audition all 5 tiers in Settings (Good! -> Great! -> Awesome! -> Perfect! -> Unbelievable!).
-   */
   previewLadder(volume: number): void {
     this.unlock();
     this.stop();
-    const steps: Array<{ delayMs: number; evalData: RewardEvaluation }> = [
-      {
-        delayMs: 0,
-        evalData: {
-          tier: 'good',
-          voiceClip: 'good',
-          score: 65,
-          isFlawless: false,
-          comboStreak: 1,
-          semitoneShift: 0,
-          isMilestone: false,
-          particleCount: 0,
-        },
-      },
-      {
-        delayMs: 820,
-        evalData: {
-          tier: 'great',
-          voiceClip: 'great',
-          score: 76,
-          isFlawless: false,
-          comboStreak: 2,
-          semitoneShift: 1,
-          isMilestone: false,
-          particleCount: 6,
-        },
-      },
-      {
-        delayMs: 1680,
-        evalData: {
-          tier: 'awesome',
-          voiceClip: 'awesome',
-          score: 86,
-          isFlawless: false,
-          comboStreak: 3,
-          semitoneShift: 2,
-          isMilestone: true,
-          particleCount: 10,
-        },
-      },
-      {
-        delayMs: 2620,
-        evalData: {
-          tier: 'perfect',
-          voiceClip: 'perfect',
-          score: 95,
-          isFlawless: false,
-          comboStreak: 4,
-          semitoneShift: 3,
-          isMilestone: false,
-          particleCount: 16,
-        },
-      },
-      {
-        delayMs: 3600,
-        evalData: {
-          tier: 'perfect',
-          voiceClip: 'unbelievable',
-          score: 100,
-          isFlawless: true,
-          comboStreak: 5,
-          semitoneShift: 4,
-          isMilestone: true,
-          particleCount: 16,
-        },
-      },
-    ];
-
-    for (const step of steps) {
-      const timer = setTimeout(() => {
-        this.playTier(step.evalData, volume);
-      }, step.delayMs);
-      this.previewTimers.push(timer);
+    for (const step of REWARD_PREVIEW_LADDER) {
+      this.previewTimers.push(setTimeout(() => this.playTier(step.evalData, volume), step.delayMs));
     }
   }
 
@@ -561,10 +381,6 @@ export class RewardSoundEngine {
     }
   }
 
-  /**
-   * Immediately duck and stop all active chimes & voice clips (25ms click-free fade)
-   * so reference speech or user recording playback is never obstructed.
-   */
   stop(): void {
     this.playSeq++;
     this.clearScheduledTimers();

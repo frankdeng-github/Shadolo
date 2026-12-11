@@ -1,7 +1,7 @@
 import type { RuntimeMessage } from '../core/types';
 import { detectLanguageFromText } from '../core/segmentation';
 import { createSelectionPillController, isEditableTarget } from '../content/selection-pill';
-import { buildArticleExtractResponse } from '../content/article-extract';
+import { buildArticleExtractResponse, getNonWatchVideoPageError } from '../content/article-extract';
 import {
   createYouTubeSegmentController,
   forwardNetflixBridgeEvent,
@@ -33,6 +33,12 @@ function handleExtractAuto(sendResponse: (res: unknown) => void): boolean {
         rawText: selected,
       },
     });
+    return false;
+  }
+
+  const nonWatchError = getNonWatchVideoPageError(location.href);
+  if (nonWatchError) {
+    sendResponse({ ok: false, error: nonWatchError });
     return false;
   }
 

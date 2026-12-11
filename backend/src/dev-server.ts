@@ -82,4 +82,12 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(port, '127.0.0.1', () => {
   console.log(`[shadolo-dev] Ready on http://127.0.0.1:${port}`);
+  if (env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+    const base = env.SUPABASE_URL.trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
+    const headers: Record<string, string> = { apikey: env.SUPABASE_SERVICE_ROLE_KEY.trim() };
+    if (!env.SUPABASE_SERVICE_ROLE_KEY.trim().startsWith('sb_secret_')) {
+      headers.Authorization = `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY.trim()}`;
+    }
+    void fetch(`${base}/rest/v1/email_otp_codes?select=id&limit=1`, { headers }).catch(() => {});
+  }
 });

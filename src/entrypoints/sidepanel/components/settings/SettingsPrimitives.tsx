@@ -1,14 +1,18 @@
 import React from 'react';
 import * as RadioGroup from '@radix-ui/react-radio-group';
 import * as Switch from '@radix-ui/react-switch';
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeSlash } from '@phosphor-icons/react';
 
-export const SectionHeading: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+export const SectionHeading: React.FC<{
+  icon?: React.ReactNode;
+  children: React.ReactNode;
+}> = ({ icon, children }) => (
   <h2
-    className="font-mono-tabular px-1 text-[11px] font-semibold uppercase tracking-wider"
+    className="flex items-center gap-1.5 px-1 text-[12.5px] font-bold tracking-tight"
     style={{ color: 'var(--text-secondary)' }}
   >
-    {children}
+    {icon}
+    <span>{children}</span>
   </h2>
 );
 
@@ -19,25 +23,25 @@ export const RadioOptionRow: React.FC<{
   sub: string;
 }> = ({ value, selected, title, sub }) => (
   <label
-    className="flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2.5 text-[13px]"
+    className="tactile-btn flex cursor-pointer items-center justify-between rounded-2xl border px-3 py-2.5 text-[13px]"
     style={{
-      borderColor: selected ? 'var(--accent-source)' : 'var(--border-subtle)',
-      backgroundColor: selected ? 'var(--accent-source-soft)' : 'transparent',
+      borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+      backgroundColor: selected ? 'var(--accent-primary-soft)' : 'var(--bg-canvas)',
     }}
   >
     <div className="flex items-center gap-2.5">
       <RadioGroup.Item
         value={value}
-        className="flex h-4 w-4 items-center justify-center rounded-full border"
+        className="flex h-4 w-4 items-center justify-center rounded-full border-2"
         style={{
-          borderColor: selected ? 'var(--accent-source)' : 'var(--border-strong)',
-          backgroundColor: selected ? 'var(--accent-source)' : 'transparent',
+          borderColor: selected ? 'var(--accent-primary)' : 'var(--border-strong)',
+          backgroundColor: selected ? 'var(--accent-primary)' : 'transparent',
         }}
       >
         <RadioGroup.Indicator className="h-1.5 w-1.5 rounded-full bg-white" />
       </RadioGroup.Item>
       <div>
-        <span className="font-medium">{title}</span>
+        <span className="font-semibold">{title}</span>
         <span className="ml-1.5 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
           ({sub})
         </span>
@@ -45,10 +49,10 @@ export const RadioOptionRow: React.FC<{
     </div>
     {selected && (
       <span
-        className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
-        style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-source)' }}
+        className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+        style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-primary-ink)' }}
       >
-        Active
+        使用中
       </span>
     )}
   </label>
@@ -63,24 +67,24 @@ export const ApiKeyInput: React.FC<{
   onToggleShow: () => void;
 }> = ({ label, value, showKey, placeholder, onChange, onToggleShow }) => (
   <div>
-    <label className="mb-1 block text-[12px] font-medium">{label}</label>
+    <label className="mb-1 block text-[12px] font-semibold">{label}</label>
     <div className="relative">
       <input
         type={showKey ? 'text' : 'password'}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="font-mono-tabular h-9 w-full rounded-lg border pl-2.5 pr-9 text-[12px]"
+        className="font-code h-9 w-full rounded-xl border pl-3 pr-9 text-[12px]"
         style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
       />
       <button
         type="button"
         onClick={onToggleShow}
         aria-label={showKey ? 'Hide API key' : 'Show API key'}
-        className="absolute right-2 top-1/2 -translate-y-1/2 p-1"
+        className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1"
         style={{ color: 'var(--text-secondary)' }}
       >
-        {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+        {showKey ? <EyeSlash className="h-4 w-4" weight="duotone" /> : <Eye className="h-4 w-4" weight="duotone" />}
       </button>
     </div>
   </div>
@@ -93,7 +97,7 @@ export function SegmentedControl<T extends string | number>({
   gridCols,
   ariaLabel,
   textClass = 'text-[11.5px]',
-  buttonClass = 'rounded-md px-2.5 py-1',
+  buttonClass = 'rounded-full px-2.5 py-1',
 }: {
   options: ReadonlyArray<{ id: T; label: string; sub?: string }>;
   value: T;
@@ -104,8 +108,8 @@ export function SegmentedControl<T extends string | number>({
   buttonClass?: string;
 }) {
   const containerClass = gridCols
-    ? `grid grid-cols-3 rounded-lg border p-0.5 ${textClass} font-medium`
-    : `inline-flex shrink-0 rounded-lg border p-0.5 ${textClass} font-medium`;
+    ? `grid grid-cols-3 rounded-2xl border p-0.5 ${textClass} font-semibold`
+    : `inline-flex shrink-0 rounded-full border p-0.5 ${textClass} font-semibold`;
   return (
     <div
       className={containerClass}
@@ -120,10 +124,11 @@ export function SegmentedControl<T extends string | number>({
             key={String(opt.id)}
             type="button"
             onClick={() => onChange(opt.id)}
-            className={buttonClass}
+            className={`tactile-btn ${buttonClass}`}
             style={{
               backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
               color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+              boxShadow: active ? 'var(--shadow-card)' : 'none',
             }}
           >
             {opt.sub ? (
@@ -148,11 +153,11 @@ export const StudioSwitch: React.FC<{
   <Switch.Root
     checked={checked}
     onCheckedChange={onCheckedChange}
-    className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
-    style={{ backgroundColor: checked ? 'var(--accent-source)' : 'var(--border-strong)' }}
+    className="relative h-6 w-10 shrink-0 rounded-full transition-colors"
+    style={{ backgroundColor: checked ? 'var(--accent-primary)' : 'var(--border-strong)' }}
   >
     <Switch.Thumb
-      className="block h-4 w-4 rounded-full bg-white shadow transition-transform"
+      className="block h-5 w-5 rounded-full bg-white shadow transition-transform"
       style={{ transform: checked ? 'translateX(18px)' : 'translateX(2px)' }}
     />
   </Switch.Root>

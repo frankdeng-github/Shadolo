@@ -398,4 +398,337 @@ describe('Shadolo Cloud Gateway', () => {
     expect(headers.apikey).toBe('sb_secret_dummy_test_key');
     expect(headers.Authorization).toBeUndefined();
   });
+
+  it('rejects OTP replay attempts atomically and falls back to DB when OTP cache misses or is stale', async () => {
+    const { req, store, env } = makeTestHarness();
+    const first = await loginAs(req, 'replay@example.com', 'fp-replay');
+    expect(first.accessToken).toBeTruthy();
+
+    // Replaying the same already-consumed OTP must fail with 400 OTP_NOT_FOUND
+    const replayRes = await req('/v1/auth/email/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'replay@example.com', code: '482910', installFingerprint: 'fp-replay' }),
+    });
+    expect(replayRes.status).toBe(400);
+    expect((await readJson(replayRes)).error).toBe('OTP_NOT_FOUND');
+
+    // Simulate a newer OTP issued by another Worker isolate directly in the DataStore
+    const { sha256Hex } = await import('../src/crypto');
+    const otherCode = '917352';
+    const hash = await sha256Hex(`${env.JWT_SECRET}|replay@example.com|${otherCode}`);
+    await store.createOtp('replay@example.com', hash, new Date(Date.now() + 600_000).toISOString());
+
+    const crossIsolateRes = await req('/v1/auth/email/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'replay@example.com', code: otherCode, installFingerprint: 'fp-replay' }),
+    });
+    expect(crossIsolateRes.status).toBe(200);
+  });
+
+  it('uses warm OTP + prewarmed user cache to verify an existing user in 1 atomic Supabase PATCH', async () => {
+    const { sha256Hex } = await import('../src/crypto');
+    const secret = 'super-secret-test-key-at-least-32-bytes-long';
+    const emailAddr = 'fast@example.com';
+    const otpCode = '654321';
+    const expectedHash = await sha256Hex(`${secret}|${emailAddr}|${otpCode}`);
+    const nowIso = new Date().toISOString();
+    const expiresIso = new Date(Date.now() + 600_000).toISOString();
+
+    const calls: Array<{ method: string; url: string }> = [];
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      calls.push({ method, url });
+
+      if (url.includes('/rest/v1/email_otp_codes') && method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/email_otp_codes') && method === 'POST') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'otp-row-1',
+              email: emailAddr,
+              code_hash: expectedHash,
+              expires_at: expiresIso,
+              attempts: 0,
+              consumed_at: null,
+              created_at: nowIso,
+            },
+          ]),
+          { status: 201 },
+        );
+      }
+      if (url.includes('/rest/v1/email_otp_codes') && method === 'PATCH') {
+        return new Response(JSON.stringify([{ id: 'otp-row-1' }]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/user_profiles')) {
+        return new Response(
+          JSON.stringify([
+            {
+              user_id: 'user-fast-1',
+              email: emailAddr,
+              install_fingerprint: 'fp-fast',
+              onboarding_completed: true,
+              preferred_source: 'youtube',
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/rest/v1/user_entitlements')) {
+        return new Response(
+          JSON.stringify([
+            {
+              user_id: 'user-fast-1',
+              plan: 'trial',
+              trial_eligible: false,
+              trial_started_at: nowIso,
+              trial_ends_at: new Date(Date.now() + 7 * 86400_000).toISOString(),
+              pro_expires_at: null,
+              tts_chars_used: 120,
+              tts_chars_limit: 20000,
+              asr_seconds_used: 10,
+              asr_seconds_limit: 3600,
+              quota_period_start: nowIso,
+              trial_reminder_sent: false,
+              updated_at: nowIso,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    const supabaseStore = new SupabaseDataStore(
+      'https://example.supabase.co',
+      'sb_secret_test',
+      fetchSpy as unknown as typeof fetch,
+    );
+    const app = createBackendApp({
+      store: supabaseStore,
+      cache: new MemoryTtsCacheStore(),
+      email: { sendOtp: async () => {}, sendTrialReminder: async () => {} },
+      otpGenerator: () => otpCode,
+    });
+    const env: WorkerEnv = { APP_ENV: 'production', JWT_SECRET: secret };
+
+    const sendRes = await app.fetch(
+      new Request('https://api.shadolo.com/v1/auth/email/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailAddr }),
+      }),
+      env,
+    );
+    expect(sendRes.status).toBe(200);
+    // Wait a tick for the background pre-warm to finish
+    await new Promise((r) => setTimeout(r, 20));
+
+    calls.length = 0;
+    const verifyRes = await app.fetch(
+      new Request('https://api.shadolo.com/v1/auth/email/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailAddr, code: otpCode, installFingerprint: 'fp-fast' }),
+      }),
+      env,
+    );
+    expect(verifyRes.status).toBe(200);
+    // Warm fast path should perform ONLY 1 authoritative Supabase call: conditional PATCH consumeOtp
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('PATCH');
+    expect(calls[0].url).toContain('/rest/v1/email_otp_codes');
+    expect(calls[0].url).toContain('consumed_at=is.null');
+  });
+
+  it('tracks authoritative check-in & speaking points and redeems them for extended Pro time', async () => {
+    const { req } = makeTestHarness();
+    const user = await loginAs(req, 'duolingo@example.com', 'fp-duo');
+    const headers = {
+      Authorization: `Bearer ${user.accessToken}`,
+      'Content-Type': 'application/json',
+    };
+    const today = new Date().toISOString().slice(0, 10);
+
+    // 1. Check in (+10 pts)
+    const checkinRes = await req('/v1/rewards/event', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ type: 'checkin', date: today }),
+    });
+    expect(checkinRes.status).toBe(200);
+    const checkinBody = (await checkinRes.json()) as {
+      pointsDelta: number;
+      state: { pointsBalance: number; streakDays: number; checkedInToday: boolean };
+    };
+    expect(checkinBody.pointsDelta).toBe(10);
+    expect(checkinBody.state.streakDays).toBe(1);
+    expect(checkinBody.state.checkedInToday).toBe(true);
+
+    // 2. Speak 5 high-score sentences (5 * 8 = +40 pts -> 50 pts total)
+    for (let i = 0; i < 5; i++) {
+      const pRes = await req('/v1/rewards/event', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ type: 'practice', date: today, score: 92 }),
+      });
+      expect(pRes.status).toBe(200);
+    }
+
+    // 3. Claim 5-sentence goal chest (+20 pts -> 70 pts total)
+    const goalRes = await req('/v1/rewards/event', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ type: 'claim_goal', date: today }),
+    });
+    expect(goalRes.status).toBe(200);
+    const goalBody = (await goalRes.json()) as { state: { pointsBalance: number } };
+    expect(goalBody.state.pointsBalance).toBe(70);
+
+    // 4. Client cannot tamper with internal rewards ledger via /v1/sync/push
+    const tamperRes = await req('/v1/sync/push', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        records: [
+          {
+            entityType: 'settings_pref',
+            entityId: '__shadolo_rewards_ledger__',
+            payload: { pointsBalance: 999999 },
+            updatedAtMs: Date.now(),
+            deletedAtMs: null,
+          },
+        ],
+      }),
+    });
+    expect(tamperRes.status).toBe(200);
+    expect((await readJson(tamperRes)).accepted).toBe(0);
+
+    // 5. Redeem 60 pts for 1-Day Pro Pass -> remaining 10 pts & upgraded Pro entitlement
+    const redeemRes = await req('/v1/rewards/redeem', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ rewardId: 'pro_1d', date: today }),
+    });
+    expect(redeemRes.status).toBe(200);
+    const redeemBody = (await redeemRes.json()) as {
+      state: { pointsBalance: number };
+      entitlement: { plan: string; proExpiresAt: string; ttsCharsLimit: number };
+    };
+    expect(redeemBody.state.pointsBalance).toBe(10);
+    expect(redeemBody.entitlement.plan).toBe('pro_monthly');
+    expect(redeemBody.entitlement.ttsCharsLimit).toBe(200_000);
+    expect(Date.parse(redeemBody.entitlement.proExpiresAt)).toBeGreaterThan(Date.now());
+  });
+
+  it('aggregates live community check-in counts and streak/points leaderboards with privacy masking', async () => {
+    const { req } = makeTestHarness();
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+
+    const alice = await loginAs(req, 'alice.chen@example.com', 'fp-alice');
+    const bob = await loginAs(req, 'bob.wang@example.com', 'fp-bob');
+
+    const authHeaders = (token: string) => ({
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    });
+
+    // Alice checked in yesterday and today (2d streak, 20 pts)
+    await req('/v1/rewards/event', {
+      method: 'POST',
+      headers: authHeaders(alice.accessToken),
+      body: JSON.stringify({ type: 'checkin', date: yesterday }),
+    });
+    await req('/v1/rewards/event', {
+      method: 'POST',
+      headers: authHeaders(alice.accessToken),
+      body: JSON.stringify({ type: 'checkin', date: today }),
+    });
+
+    // Bob checked in today + completed 4 high-score takes (1d streak, 10 + 32 = 42 pts)
+    await req('/v1/rewards/event', {
+      method: 'POST',
+      headers: authHeaders(bob.accessToken),
+      body: JSON.stringify({ type: 'checkin', date: today }),
+    });
+    for (let i = 0; i < 4; i++) {
+      await req('/v1/rewards/event', {
+        method: 'POST',
+        headers: authHeaders(bob.accessToken),
+        body: JSON.stringify({ type: 'practice', date: today, score: 90 }),
+      });
+    }
+
+    // Streak board: Alice (#1, 2d) ahead of Bob (#2, 1d); both checked in today
+    const streakRes = await req(`/v1/rewards/leaderboard?date=${today}&board=streak`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${bob.accessToken}` },
+    });
+    expect(streakRes.status).toBe(200);
+    const streakText = await streakRes.text();
+    // Raw email addresses must never leak in public/shared leaderboard payloads
+    expect(streakText).not.toContain('alice.chen@example.com');
+    expect(streakText).not.toContain('bob.wang@example.com');
+
+    const streakBody = JSON.parse(streakText) as {
+      leaderboard: {
+        checkedInTodayCount: number;
+        activeStreakersCount: number;
+        totalRankedCount: number;
+        myRank: number;
+        myPercentile: number | null;
+        nextTarget: { targetRank: number; streakGap: number } | null;
+        topEntries: Array<{ rank: number; displayName: string; streakDays: number; isCurrentUser: boolean }>;
+      };
+    };
+    expect(streakBody.leaderboard.checkedInTodayCount).toBe(2);
+    expect(streakBody.leaderboard.activeStreakersCount).toBe(2);
+    expect(streakBody.leaderboard.totalRankedCount).toBe(2);
+    expect(streakBody.leaderboard.myRank).toBe(2);
+    expect(streakBody.leaderboard.nextTarget?.targetRank).toBe(1);
+    expect(streakBody.leaderboard.nextTarget?.streakGap).toBe(1);
+    expect(streakBody.leaderboard.topEntries[0]?.displayName).toBe('al***en');
+    expect(streakBody.leaderboard.topEntries[1]?.isCurrentUser).toBe(true);
+
+    // Points board: Bob (#1, 42 pts) ahead of Alice (#2, 20 pts)
+    const pointsRes = await req(`/v1/rewards/leaderboard?date=${today}&board=points`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${bob.accessToken}` },
+    });
+    expect(pointsRes.status).toBe(200);
+    const pointsBody = (await pointsRes.json()) as {
+      leaderboard: { myRank: number; topEntries: Array<{ totalPointsEarned: number; isCurrentUser: boolean }> };
+    };
+    expect(pointsBody.leaderboard.myRank).toBe(1);
+    expect(pointsBody.leaderboard.topEntries[0]?.isCurrentUser).toBe(true);
+    expect(pointsBody.leaderboard.topEntries[0]?.totalPointsEarned).toBe(42);
+
+    // Guest (unauthenticated) call still returns real community counts & top list
+    const guestRes = await req(`/v1/rewards/leaderboard?date=${today}&board=streak`, { method: 'GET' });
+    expect(guestRes.status).toBe(200);
+    const guestBody = (await guestRes.json()) as {
+      leaderboard: { checkedInTodayCount: number; myRank: number | null; topEntries: unknown[] };
+    };
+    expect(guestBody.leaderboard.checkedInTodayCount).toBe(2);
+    expect(guestBody.leaderboard.myRank).toBeNull();
+    expect(guestBody.leaderboard.topEntries).toHaveLength(2);
+
+    // Cache invalidation: a 3rd learner checking in immediately increments checkedInTodayCount to 3
+    const carol = await loginAs(req, 'carol.li@example.com', 'fp-carol');
+    await req('/v1/rewards/event', {
+      method: 'POST',
+      headers: authHeaders(carol.accessToken),
+      body: JSON.stringify({ type: 'checkin', date: today }),
+    });
+    const refreshedRes = await req(`/v1/rewards/leaderboard?date=${today}&board=streak`, { method: 'GET' });
+    const refreshedBody = (await refreshedRes.json()) as { leaderboard: { checkedInTodayCount: number } };
+    expect(refreshedBody.leaderboard.checkedInTodayCount).toBe(3);
+  });
 });

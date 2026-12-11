@@ -1,4 +1,10 @@
-import type { EntitlementRecord, TtsCacheStore, WorkerEnv } from './types';
+import type {
+  EntitlementRecord,
+  OtpChallengeRecord,
+  TtsCacheStore,
+  UserProfileRecord,
+  WorkerEnv,
+} from './types';
 import type { SessionJwtPayload } from './crypto';
 import type { Hono, MiddlewareHandler } from 'hono';
 
@@ -18,6 +24,8 @@ interface CachedEntitlementEntry {
 }
 
 const ENTITLEMENT_CACHE_TTL_MS = 60_000;
+const AUTH_USER_PREWARM_TTL_MS = 60_000;
+const OTP_CACHE_MAX_TTL_MS = 10 * 60_000;
 export const FAST_PATH_TTS_BUFFER_CHARS = 2_000;
 export const FAST_PATH_ASR_BUFFER_SEC = 120;
 
@@ -37,6 +45,99 @@ export class EntitlementWarmCache {
   set(ent: EntitlementRecord | undefined): void {
     if (!ent) return;
     this.entries.set(ent.userId, { entitlement: { ...ent }, cachedAtMs: Date.now() });
+  }
+}
+
+export type WarmAuthUserEntry =
+  | {
+      kind: 'existing';
+      profile: UserProfileRecord;
+      entitlement: EntitlementRecord;
+      cachedAtMs: number;
+    }
+  | {
+      kind: 'missing';
+      cachedAtMs: number;
+    };
+
+export class AuthWarmCache {
+  private otpByEmail = new Map<string, { challenge: OtpChallengeRecord; cachedAtMs: number }>();
+  private userByEmail = new Map<string, WarmAuthUserEntry>();
+
+  getOtp(email: string): OtpChallengeRecord | null {
+    const hit = this.otpByEmail.get(email);
+    if (!hit) return null;
+    const now = Date.now();
+    if (now - hit.cachedAtMs > OTP_CACHE_MAX_TTL_MS || Date.parse(hit.challenge.expiresAt) <= now) {
+      this.otpByEmail.delete(email);
+      return null;
+    }
+    return { ...hit.challenge };
+  }
+
+  setOtp(challenge: OtpChallengeRecord): void {
+    if (!challenge.id) return;
+    this.otpByEmail.set(challenge.email, { challenge: { ...challenge }, cachedAtMs: Date.now() });
+  }
+
+  markOtpConsumed(email: string, id: string): void {
+    const hit = this.otpByEmail.get(email);
+    if (hit && hit.challenge.id === id) {
+      hit.challenge = { ...hit.challenge, consumedAt: new Date().toISOString() };
+    }
+  }
+
+  updateOtpAttempts(email: string, id: string, attempts: number): void {
+    const hit = this.otpByEmail.get(email);
+    if (hit && hit.challenge.id === id) {
+      hit.challenge = { ...hit.challenge, attempts };
+    }
+  }
+
+  deleteOtp(email: string): void {
+    this.otpByEmail.delete(email);
+  }
+
+  getUserByEmail(email: string): WarmAuthUserEntry | null {
+    const hit = this.userByEmail.get(email);
+    if (!hit) return null;
+    if (Date.now() - hit.cachedAtMs > AUTH_USER_PREWARM_TTL_MS) {
+      this.userByEmail.delete(email);
+      return null;
+    }
+    return hit.kind === 'existing'
+      ? {
+          kind: 'existing',
+          profile: { ...hit.profile },
+          entitlement: { ...hit.entitlement },
+          cachedAtMs: hit.cachedAtMs,
+        }
+      : { kind: 'missing', cachedAtMs: hit.cachedAtMs };
+  }
+
+  setUserByEmail(
+    email: string,
+    found: { profile: UserProfileRecord; entitlement: EntitlementRecord } | null,
+  ): void {
+    const cachedAtMs = Date.now();
+    if (found) {
+      this.userByEmail.set(email, {
+        kind: 'existing',
+        profile: { ...found.profile },
+        entitlement: { ...found.entitlement },
+        cachedAtMs,
+      });
+    } else {
+      this.userByEmail.set(email, { kind: 'missing', cachedAtMs });
+    }
+  }
+
+  invalidateUserById(userId: string): void {
+    for (const [email, entry] of this.userByEmail.entries()) {
+      if (entry.kind === 'existing' && entry.profile.userId === userId) {
+        this.userByEmail.delete(email);
+      }
+    }
   }
 }
 

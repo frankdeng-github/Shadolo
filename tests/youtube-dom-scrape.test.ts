@@ -244,4 +244,32 @@ describe('YouTube 2026 Class-Name-Independent DOM Transcript Scraper', () => {
       "Let's get this ball or shall I say yarn rolling. Claire from Miss Klein's class at RB Haven School in Sageno, Michigan.",
     );
   });
+
+  it('preserves short transcript lines inside nested row wrappers without swallowing text into timestamp wrap', () => {
+    document.body.innerHTML = `
+      <ytd-engagement-panel-section-list-renderer
+        target-id="engagement-panel-timeline-view-consolidated"
+        visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED">
+        <div class="transcript-body">
+          <div class="row-outer">
+            <div class="row-inner">
+              <span class="ts">0:00</span>
+              <span class="txt">Welcome back to a new video guys.</span>
+            </div>
+          </div>
+          <div class="row-outer">
+            <div class="row-inner">
+              <span class="ts">0:41</span>
+              <span class="txt">Let's get started.</span>
+            </div>
+          </div>
+        </div>
+      </ytd-engagement-panel-section-list-renderer>
+    `;
+
+    const segs = scrapeYoutubeTranscriptDocument(document);
+    expect(segs).toHaveLength(2);
+    expect(segs[0]).toMatchObject({ text: 'Welcome back to a new video guys.', startMs: 0 });
+    expect(segs[1]).toMatchObject({ text: "Let's get started.", startMs: 41000 });
+  });
 });

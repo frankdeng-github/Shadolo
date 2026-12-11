@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   isVideoSegmentAudio,
@@ -14,7 +14,7 @@ import { synthesizeSentenceAudio } from '../../../tts/providers';
 import { speakWithBrowserSynthesis } from '../../../audio/waveform';
 import { isApiAsrConfigured } from '../../../audio/asr';
 import type { RecordingResult } from '../../../audio/recorder';
-import type { AudioControl } from './useAudioControl';
+import type { AudioControl } from './audio-control-types';
 
 interface UsePracticeAudioOptions {
   stateRef: React.RefObject<SessionState>;
@@ -107,18 +107,183 @@ function preSynthesizeLookahead(
     .catch((err) => logIgnoredError('practice-audio:lookahead-tts', err));
 }
 
-export function usePracticeAudio({
-  stateRef,
-  settingsRef,
-  dispatch,
-  audioControl,
-  latestRecordingRef,
-  setMicLevel,
-  setLastAutoCapturedWords,
-  beginRecording,
-  finalizeRecording,
-  refreshVaultAndStats,
-}: UsePracticeAudioOptions) {
+async function startVideoSegmentPlayback(
+  audio: Extract<ShadowUnit['audio'], { kind: 'youtube-segment' | 'netflix-segment' }>,
+  cfg: UserSettings,
+  stateRef: React.RefObject<SessionState>,
+  audioControl: AudioControl,
+): Promise<void> {
+  const padded = resolveVideoPlaybackWindow(audio, cfg.segmentTailBufferMs);
+  const durMs = Math.max(400, padded.endMs - padded.startMs);
+  const started = performance.now();
+  const tick = () => {
+    if (stateRef.current.phase !== 'playing_source') return;
+    const elapsed = (performance.now() - started) * cfg.playbackRate;
+    audioControl.setSourceProgress(Math.min(0.98, elapsed / durMs));
+    audioControl.ytProgressRafRef.current = requestAnimationFrame(tick);
+  };
+  audioControl.ytProgressRafRef.current = requestAnimationFrame(tick);
+  await chrome.runtime.sendMessage({
+    type: 'SHADOLO_VIDEO_PLAY_SEGMENT',
+    tabId: audio.tabId,
+    startMs: padded.startMs,
+    endMs: padded.endMs,
+    rate: cfg.playbackRate,
+  } satisfies RuntimeMessage);
+}
+
+async function playLocalAudioUnit(params: {
+  unit: ShadowUnit;
+  resolvedAudio: ShadowUnit['audio'];
+  ttsBlob: Blob | undefined;
+  cfg: UserSettings;
+  audioControl: AudioControl;
+  dispatch: React.Dispatch<SessionAction>;
+}): Promise<boolean> {
+  const { unit, resolvedAudio, ttsBlob, cfg, audioControl, dispatch } = params;
+  if (resolvedAudio.kind === 'tts-blob' && ttsBlob) {
+    try {
+      await audioControl.sourcePlayerRef.current.playBlob(ttsBlob, {
+        rate: cfg.playbackRate,
+        onProgress: (r) => audioControl.setSourceProgress(r),
+      });
+      return true;
+    } catch (err) {
+      dispatch({
+        type: 'SET_ERROR',
+        message: err instanceof Error ? err.message : 'TTS playback failed',
+      });
+      return false;
+    }
+  }
+
+  const { promise, cancel } = speakWithBrowserSynthesis(
+    unit.text,
+    unit.lang,
+    cfg.playbackRate,
+    (r) => audioControl.setSourceProgress(r),
+  );
+  audioControl.speechCancelRef.current = cancel;
+  try {
+    await promise;
+    return true;
+  } catch (err) {
+    dispatch({
+      type: 'SET_ERROR',
+      message: err instanceof Error ? err.message : 'Browser speech playback failed',
+    });
+    return false;
+  }
+}
+
+async function playOriginalUnitAudio(
+  unit: ShadowUnit,
+  cfg: UserSettings,
+  audioControl: AudioControl,
+): Promise<void> {
+  if (isVideoSegmentAudio(unit.audio)) {
+    const padded = resolveVideoPlaybackWindow(unit.audio, cfg.segmentTailBufferMs);
+    const durMs = Math.max(400, padded.endMs - padded.startMs);
+    await chrome.runtime.sendMessage({
+      type: 'SHADOLO_VIDEO_PLAY_SEGMENT',
+      tabId: unit.audio.tabId,
+      startMs: padded.startMs,
+      endMs: padded.endMs,
+      rate: cfg.playbackRate,
+    } satisfies RuntimeMessage);
+    await new Promise<void>((r) => setTimeout(r, Math.round(durMs / cfg.playbackRate) + 120));
+    return;
+  }
+  if (unit.audio.kind === 'tts-blob') {
+    const cached = await getCachedTts(unit.audio.cacheKey);
+    if (!cached) return;
+    await audioControl.sourcePlayerRef.current.playBlob(cached.blob, {
+      rate: cfg.playbackRate,
+      onProgress: (r) => audioControl.setSourceProgress(r),
+    });
+    return;
+  }
+  const { promise, cancel } = speakWithBrowserSynthesis(
+    unit.text,
+    unit.lang,
+    cfg.playbackRate,
+    (r) => audioControl.setSourceProgress(r),
+  );
+  audioControl.speechCancelRef.current = cancel;
+  await promise;
+}
+
+async function executePlayUnitAtIndex(params: {
+  index: number;
+  unitsOverride?: ShadowUnit[];
+  opts: UsePracticeAudioOptions;
+  onSourceCompleted: (playToken?: number) => void;
+}): Promise<void> {
+  const { index, unitsOverride, opts, onSourceCompleted } = params;
+  const {
+    stateRef,
+    settingsRef,
+    dispatch,
+    audioControl,
+    setMicLevel,
+    setLastAutoCapturedWords,
+    beginRecording,
+    refreshVaultAndStats,
+  } = opts;
+
+  audioControl.stopAllAudio();
+  audioControl.recorderRef.current.abort();
+  audioControl.asrRef.current.abort();
+  setMicLevel(0);
+  audioControl.setSourceProgress(0);
+  audioControl.setUserProgress(0);
+  setLastAutoCapturedWords([]);
+
+  const list = unitsOverride ?? stateRef.current.units;
+  const unit = list[index];
+  if (!unit) return;
+
+  const cfg = settingsRef.current;
+  prepareAsrModeForUnit(cfg, unit.lang, audioControl);
+  const resolved = isVideoSegmentAudio(unit.audio)
+    ? { audio: unit.audio, blob: undefined }
+    : await resolveNonVideoUnitAudio(unit, index, cfg, dispatch, refreshVaultAndStats);
+
+  dispatch({ type: 'PLAY_SOURCE', index });
+  const playToken = stateRef.current.attemptToken + 1;
+  preSynthesizeLookahead(list[index + 1], cfg, refreshVaultAndStats);
+
+  if (stateRef.current.mode === 'sync-shadow') {
+    audioControl.syncDelayTimerRef.current = setTimeout(() => {
+      if (stateRef.current.phase === 'playing_source') {
+        void beginRecording(stateRef.current.attemptToken, { silenceAutoFinalize: false });
+      }
+    }, 380);
+  }
+
+  if (isVideoSegmentAudio(resolved.audio)) {
+    await startVideoSegmentPlayback(resolved.audio, cfg, stateRef, audioControl);
+    return;
+  }
+
+  const completed = await playLocalAudioUnit({
+    unit,
+    resolvedAudio: resolved.audio,
+    ttsBlob: resolved.blob,
+    cfg,
+    audioControl,
+    dispatch,
+  });
+  if (completed && stateRef.current.phase === 'playing_source') {
+    onSourceCompleted(playToken);
+  }
+}
+
+export function usePracticeAudio(opts: UsePracticeAudioOptions) {
+  const { stateRef, settingsRef, dispatch, audioControl, latestRecordingRef, beginRecording, finalizeRecording } = opts;
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+
   const handleSourcePlaybackCompleted = useCallback(
     (_playToken?: number) => {
       if (audioControl.ytProgressRafRef.current !== null) {
@@ -147,115 +312,14 @@ export function usePracticeAudio({
   );
 
   const playUnitAtIndex = useCallback(
-    async (index: number, unitsOverride?: ShadowUnit[]) => {
-      audioControl.stopAllAudio();
-      audioControl.recorderRef.current.abort();
-      audioControl.asrRef.current.abort();
-      setMicLevel(0);
-      audioControl.setSourceProgress(0);
-      audioControl.setUserProgress(0);
-      setLastAutoCapturedWords([]);
-
-      const list = unitsOverride ?? stateRef.current.units;
-      const unit = list[index];
-      if (!unit) return;
-
-      const cfg = settingsRef.current;
-      prepareAsrModeForUnit(cfg, unit.lang, audioControl);
-
-      let resolvedAudio = unit.audio;
-      let ttsBlob: Blob | undefined;
-      if (!isVideoSegmentAudio(unit.audio)) {
-        const resolved = await resolveNonVideoUnitAudio(
-          unit,
-          index,
-          cfg,
-          dispatch,
-          refreshVaultAndStats,
-        );
-        resolvedAudio = resolved.audio;
-        ttsBlob = resolved.blob;
-      }
-
-      dispatch({ type: 'PLAY_SOURCE', index });
-      const playToken = stateRef.current.attemptToken + 1;
-      preSynthesizeLookahead(list[index + 1], cfg, refreshVaultAndStats);
-
-      if (stateRef.current.mode === 'sync-shadow') {
-        audioControl.syncDelayTimerRef.current = setTimeout(() => {
-          if (stateRef.current.phase === 'playing_source') {
-            void beginRecording(stateRef.current.attemptToken, { silenceAutoFinalize: false });
-          }
-        }, 380);
-      }
-
-      if (isVideoSegmentAudio(resolvedAudio)) {
-        const padded = resolveVideoPlaybackWindow(resolvedAudio, cfg.segmentTailBufferMs);
-        const durMs = Math.max(400, padded.endMs - padded.startMs);
-        const started = performance.now();
-        const tick = () => {
-          if (stateRef.current.phase !== 'playing_source') return;
-          const elapsed = (performance.now() - started) * cfg.playbackRate;
-          audioControl.setSourceProgress(Math.min(0.98, elapsed / durMs));
-          audioControl.ytProgressRafRef.current = requestAnimationFrame(tick);
-        };
-        audioControl.ytProgressRafRef.current = requestAnimationFrame(tick);
-        await chrome.runtime.sendMessage({
-          type: 'SHADOLO_VIDEO_PLAY_SEGMENT',
-          tabId: resolvedAudio.tabId,
-          startMs: padded.startMs,
-          endMs: padded.endMs,
-          rate: cfg.playbackRate,
-        } satisfies RuntimeMessage);
-        return;
-      }
-
-      if (resolvedAudio.kind === 'tts-blob' && ttsBlob) {
-        try {
-          await audioControl.sourcePlayerRef.current.playBlob(ttsBlob, {
-            rate: cfg.playbackRate,
-            onProgress: (r) => audioControl.setSourceProgress(r),
-          });
-        } catch (err) {
-          dispatch({
-            type: 'SET_ERROR',
-            message: err instanceof Error ? err.message : 'TTS playback failed',
-          });
-          return;
-        }
-        if (stateRef.current.phase === 'playing_source') handleSourcePlaybackCompleted(playToken);
-        return;
-      }
-
-      const { promise, cancel } = speakWithBrowserSynthesis(
-        unit.text,
-        unit.lang,
-        cfg.playbackRate,
-        (r) => audioControl.setSourceProgress(r),
-      );
-      audioControl.speechCancelRef.current = cancel;
-      try {
-        await promise;
-      } catch (err) {
-        dispatch({
-          type: 'SET_ERROR',
-          message: err instanceof Error ? err.message : 'Browser speech playback failed',
-        });
-        return;
-      }
-      if (stateRef.current.phase === 'playing_source') handleSourcePlaybackCompleted(playToken);
-    },
-    [
-      audioControl,
-      beginRecording,
-      dispatch,
-      handleSourcePlaybackCompleted,
-      refreshVaultAndStats,
-      setLastAutoCapturedWords,
-      setMicLevel,
-      settingsRef,
-      stateRef,
-    ],
+    (index: number, unitsOverride?: ShadowUnit[]) =>
+      executePlayUnitAtIndex({
+        index,
+        unitsOverride,
+        opts: optsRef.current,
+        onSourceCompleted: handleSourcePlaybackCompleted,
+      }),
+    [handleSourcePlaybackCompleted],
   );
 
   const playOriginalOnly = useCallback(async () => {
@@ -265,41 +329,8 @@ export function usePracticeAudio({
     audioControl.comparingAbortedRef.current = false;
     audioControl.setComparingTrack('original');
     audioControl.setSourceProgress(0);
-
-    const cfg = settingsRef.current;
-    if (isVideoSegmentAudio(unit.audio)) {
-      const padded = resolveVideoPlaybackWindow(unit.audio, cfg.segmentTailBufferMs);
-      const durMs = Math.max(400, padded.endMs - padded.startMs);
-      await chrome.runtime.sendMessage({
-        type: 'SHADOLO_VIDEO_PLAY_SEGMENT',
-        tabId: unit.audio.tabId,
-        startMs: padded.startMs,
-        endMs: padded.endMs,
-        rate: cfg.playbackRate,
-      } satisfies RuntimeMessage);
-      await new Promise<void>((r) => setTimeout(r, Math.round(durMs / cfg.playbackRate) + 120));
-    } else if (unit.audio.kind === 'tts-blob') {
-      const cached = await getCachedTts(unit.audio.cacheKey);
-      if (cached) {
-        await audioControl.sourcePlayerRef.current.playBlob(cached.blob, {
-          rate: cfg.playbackRate,
-          onProgress: (r) => audioControl.setSourceProgress(r),
-        });
-      }
-    } else {
-      const { promise, cancel } = speakWithBrowserSynthesis(
-        unit.text,
-        unit.lang,
-        cfg.playbackRate,
-        (r) => audioControl.setSourceProgress(r),
-      );
-      audioControl.speechCancelRef.current = cancel;
-      await promise;
-    }
-
-    if (!audioControl.comparingAbortedRef.current) {
-      audioControl.setComparingTrack('idle');
-    }
+    await playOriginalUnitAudio(unit, settingsRef.current, audioControl);
+    if (!audioControl.comparingAbortedRef.current) audioControl.setComparingTrack('idle');
   }, [audioControl, settingsRef, stateRef]);
 
   const playUserOnly = useCallback(async () => {
@@ -313,9 +344,7 @@ export function usePracticeAudio({
       rate: 1.0,
       onProgress: (r) => audioControl.setUserProgress(r),
     });
-    if (!audioControl.comparingAbortedRef.current) {
-      audioControl.setComparingTrack('idle');
-    }
+    if (!audioControl.comparingAbortedRef.current) audioControl.setComparingTrack('idle');
   }, [audioControl, latestRecordingRef]);
 
   const playCompareAB = useCallback(async () => {
@@ -323,8 +352,7 @@ export function usePracticeAudio({
     await playOriginalOnly();
     if (audioControl.comparingAbortedRef.current) return;
     await new Promise((r) => setTimeout(r, 240));
-    if (audioControl.comparingAbortedRef.current) return;
-    await playUserOnly();
+    if (!audioControl.comparingAbortedRef.current) await playUserOnly();
   }, [audioControl.comparingAbortedRef, latestRecordingRef, playOriginalOnly, playUserOnly]);
 
   const schedulePttAutoCompare = useCallback(
@@ -339,10 +367,7 @@ export function usePracticeAudio({
       }
       audioControl.pttCompareDelayTimerRef.current = setTimeout(() => {
         audioControl.pttCompareDelayTimerRef.current = null;
-        if (
-          stateRef.current.phase === 'comparing' &&
-          stateRef.current.attemptToken === expectedToken
-        ) {
+        if (stateRef.current.phase === 'comparing' && stateRef.current.attemptToken === expectedToken) {
           void playCompareAB();
         }
       }, 620);
@@ -350,12 +375,5 @@ export function usePracticeAudio({
     [audioControl.pttCompareDelayTimerRef, playCompareAB, settingsRef, stateRef],
   );
 
-  return {
-    playUnitAtIndex,
-    handleSourcePlaybackCompleted,
-    playOriginalOnly,
-    playUserOnly,
-    playCompareAB,
-    schedulePttAutoCompare,
-  };
+  return { playUnitAtIndex, handleSourcePlaybackCompleted, playOriginalOnly, playUserOnly, playCompareAB, schedulePttAutoCompare };
 }

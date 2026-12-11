@@ -69,36 +69,62 @@ async function handleContextMenuClick(
   }
 }
 
-async function injectContentScriptsForTab(tabId: number, tabUrl: string): Promise<void> {
+async function injectMainWorldBridgeForTab(tabId: number, tabUrl: string): Promise<boolean> {
   if (/youtube\.com\//i.test(tabUrl)) {
     await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
       files: ['content-scripts/youtube-bridge.js'],
     });
-  } else if (/netflix\.com\//i.test(tabUrl)) {
+    return true;
+  }
+  if (/netflix\.com\//i.test(tabUrl)) {
     await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
       files: ['content-scripts/netflix-bridge.js'],
     });
+    return true;
   }
+  return false;
+}
+
+async function injectContentScriptsForTab(tabId: number, tabUrl: string): Promise<void> {
+  await injectMainWorldBridgeForTab(tabId, tabUrl);
   await chrome.scripting.executeScript({
     target: { tabId },
     files: ['content-scripts/content.js'],
   });
 }
 
-async function resolveActiveTab(): Promise<chrome.tabs.Tab | undefined> {
-  let [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+async function resolveActiveTab(requestedTabId?: number): Promise<chrome.tabs.Tab | undefined> {
+  if (typeof requestedTabId === 'number' && requestedTabId > 0) {
+    try {
+      const explicitTab = await chrome.tabs.get(requestedTabId);
+      if (explicitTab?.id) return explicitTab;
+    } catch (err) {
+      logIgnoredError('background:resolve-explicit-tab', err);
+    }
+  }
+  let [tab] = await chrome.tabs.query({
+    active: true,
+    lastFocusedWindow: true,
+    windowType: 'normal',
+  });
+  if (!tab?.id) {
+    [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  }
   if (!tab?.id) {
     [tab] = await chrome.tabs.query({ active: true });
   }
   return tab;
 }
 
-async function handleActiveTabContextRequest(sendResponse: (res: unknown) => void): Promise<void> {
-  const tab = await resolveActiveTab();
+async function handleActiveTabContextRequest(
+  sendResponse: (res: unknown) => void,
+  requestedTabId?: number,
+): Promise<void> {
+  const tab = await resolveActiveTab(requestedTabId);
   if (!tab?.id) {
     sendResponse({ ok: false, error: 'No active tab found.' });
     return;
@@ -128,6 +154,14 @@ async function handleActiveTabContextRequest(sendResponse: (res: unknown) => voi
     } catch (err) {
       logIgnoredError('background:inject-on-demand', err);
       await injectContentScriptsForTab(tabId, tabUrl);
+      response = await askTab();
+    }
+
+    if (
+      !response?.ok &&
+      /SHADOLO_YT_BRIDGE_MISSING|timed out/i.test(response?.error ?? '') &&
+      (await injectMainWorldBridgeForTab(tabId, tabUrl))
+    ) {
       response = await askTab();
     }
 
@@ -178,7 +212,7 @@ function handleRuntimeMessage(
   }
 
   if (message.type === 'SHADOLO_REQUEST_ACTIVE_TAB_CONTEXT') {
-    void handleActiveTabContextRequest(sendResponse);
+    void handleActiveTabContextRequest(sendResponse, message.tabId);
     return true;
   }
 

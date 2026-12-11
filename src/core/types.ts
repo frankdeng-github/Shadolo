@@ -81,6 +81,8 @@ export type AsrPrivacyMode = 'local' | 'cloud' | 'api' | 'off';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
+export type UiPalette = 'mint' | 'apricot';
+
 export type UiLocale = 'zh' | 'en' | 'bilingual';
 
 export type ChunkingPreset = 'compact' | 'balanced' | 'flow';
@@ -257,8 +259,30 @@ export interface MistakeWordEntry {
   updatedAt: number;
 }
 
+export type TranslationKind = 'word' | 'sentence';
+
+export type TranslationProviderId =
+  | 'youdao-dict'
+  | 'google-gtx'
+  | 'chrome-translator'
+  | 'mymemory';
+
+export interface TranslationEntry {
+  cacheKey: string;
+  kind: TranslationKind;
+  sourceLang: string;
+  targetLang: string;
+  sourceText: string;
+  translation: string;
+  phonetic?: string;
+  senses?: string[];
+  provider: TranslationProviderId;
+  updatedAt: number;
+}
+
 export interface UserSettings {
   theme: ThemePreference;
+  uiPalette: UiPalette;
   uiLocale: UiLocale;
   defaultLang: string;
   selectedMicDeviceId: string;
@@ -268,6 +292,7 @@ export interface UserSettings {
   mistakeCaptureMode: MistakeCaptureMode;
   rewardFeedbackMode: RewardFeedbackMode;
   rewardSoundVolume: number;
+  uiSoundEffects: boolean;
   playbackRate: number;
   loopCount: LoopSetting;
   autoAdvance: boolean;
@@ -316,6 +341,7 @@ export interface UserSettings {
 
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'system',
+  uiPalette: 'mint',
   uiLocale: 'bilingual',
   defaultLang: 'en-US',
   selectedMicDeviceId: '',
@@ -325,6 +351,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   mistakeCaptureMode: 'auto-1',
   rewardFeedbackMode: 'full',
   rewardSoundVolume: 0.65,
+  uiSoundEffects: true,
   playbackRate: 1.0,
   loopCount: 1,
   autoAdvance: true,
@@ -391,7 +418,7 @@ export interface IncomingContentPayload {
 export type RuntimeMessage =
   | { type: 'SHADOLO_TRIGGER_SHADOW'; payload: Omit<IncomingContentPayload, 'tabId'> }
   | { type: 'SHADOLO_LOAD_PAYLOAD'; payload: IncomingContentPayload }
-  | { type: 'SHADOLO_REQUEST_ACTIVE_TAB_CONTEXT' }
+  | { type: 'SHADOLO_REQUEST_ACTIVE_TAB_CONTEXT'; tabId?: number }
   | { type: 'SHADOLO_EXTRACT_AUTO' }
   | { type: 'SHADOLO_EXTRACT_ARTICLE' }
   | { type: 'SHADOLO_EXTRACT_VIDEO'; preferredLang?: string; preferredTrackId?: string }

@@ -1,4 +1,5 @@
 import type {
+  DailyUsageRecordParams,
   DataStore,
   EntitlementRecord,
   OtpChallengeRecord,
@@ -54,6 +55,7 @@ export class InMemoryDataStore implements DataStore {
   private redeemCodes = new Map<string, RedeemCodeSeed>();
   private redemptions = new Set<string>();
   private syncRecords = new Map<string, Map<string, SyncRecord>>();
+  private rewardsLedgers = new Map<string, Record<string, unknown>>();
   public dailyUsage: Array<{
     day: string;
     userId: string;
@@ -81,9 +83,9 @@ export class InMemoryDataStore implements DataStore {
     return list.length > 0 ? list[list.length - 1] : null;
   }
 
-  async createOtp(email: string, codeHash: string, expiresAtIso: string): Promise<void> {
+  async createOtp(email: string, codeHash: string, expiresAtIso: string): Promise<OtpChallengeRecord> {
     const list = this.otps.get(email) ?? [];
-    list.push({
+    const record: OtpChallengeRecord = {
       id: crypto.randomUUID(),
       email,
       codeHash,
@@ -91,8 +93,10 @@ export class InMemoryDataStore implements DataStore {
       attempts: 0,
       consumedAt: null,
       createdAt: new Date().toISOString(),
-    });
+    };
+    list.push(record);
     this.otps.set(email, list);
+    return { ...record };
   }
 
   private findOtpById(id: string): OtpChallengeRecord | null {
@@ -110,15 +114,30 @@ export class InMemoryDataStore implements DataStore {
     return found.attempts;
   }
 
-  async consumeOtp(id: string): Promise<void> {
+  async consumeOtp(id: string): Promise<boolean> {
     const found = this.findOtpById(id);
-    if (found) found.consumedAt = new Date().toISOString();
+    if (!found || found.consumedAt || found.attempts >= 5 || Date.parse(found.expiresAt) <= Date.now()) {
+      return false;
+    }
+    found.consumedAt = new Date().toISOString();
+    return true;
+  }
+
+  async findExistingUserByEmail(
+    email: string,
+  ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord } | null> {
+    const existing = this.usersByEmail.get(email);
+    if (!existing) return null;
+    const entitlement = this.entitlements.get(existing.userId);
+    if (!entitlement) return null;
+    return { profile: { ...existing }, entitlement: { ...entitlement } };
   }
 
   async findOrCreateUserByEmail(
     email: string,
     installFingerprint: string | null,
     trialPolicy: { days: number; ttsCharsLimit: number; asrSecondsLimit: number },
+    _options?: { knownNewUser?: boolean },
   ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord; isNewUser: boolean }> {
     const existing = this.usersByEmail.get(email);
     if (existing) {
@@ -246,14 +265,7 @@ export class InMemoryDataStore implements DataStore {
     return null;
   }
 
-  async recordDailyUsage(params: {
-    userId: string;
-    ttsChars: number;
-    ttsCacheHit: boolean;
-    asrSeconds: number;
-    providerTts: string;
-    providerAsr: string;
-  }): Promise<void> {
+  async recordDailyUsage(params: DailyUsageRecordParams): Promise<void> {
     const day = new Date().toISOString().slice(0, 10);
     const cacheDelta = params.ttsCacheHit ? 1 : 0;
     const existing = this.dailyUsage.find((r) => r.day === day && r.userId === params.userId);
@@ -358,5 +370,52 @@ export class InMemoryDataStore implements DataStore {
   async markTrialReminderSent(userId: string): Promise<void> {
     const ent = this.entitlements.get(userId);
     if (ent) ent.trialReminderSent = true;
+  }
+
+  async getRewardsLedger(userId: string): Promise<Record<string, unknown> | null> {
+    const found = this.rewardsLedgers.get(userId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async saveRewardsLedger(userId: string, ledger: Record<string, unknown>): Promise<void> {
+    this.rewardsLedgers.set(userId, structuredClone(ledger));
+  }
+
+  async listAllRewardsLedgers(): Promise<
+    Array<{ userId: string; email: string | null; ledger: Record<string, unknown> }>
+  > {
+    const out: Array<{ userId: string; email: string | null; ledger: Record<string, unknown> }> = [];
+    for (const [userId, ledger] of this.rewardsLedgers.entries()) {
+      const profile = this.usersById.get(userId);
+      out.push({
+        userId,
+        email: profile?.email ?? null,
+        ledger: structuredClone(ledger),
+      });
+    }
+    return out;
+  }
+
+  async grantProDurationDays(userId: string, days: number): Promise<EntitlementRecord | null> {
+    const ent = this.entitlements.get(userId);
+    if (!ent || days <= 0) return null;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const currentProEnd = ent.proExpiresAt ? Date.parse(ent.proExpiresAt) : 0;
+    const currentTrialEnd = ent.trialEndsAt ? Date.parse(ent.trialEndsAt) : 0;
+    const baseMs = Math.max(nowMs, currentProEnd, currentTrialEnd);
+    const wasFree = ent.plan === 'free';
+
+    ent.plan = ent.plan === 'pro_annual' ? 'pro_annual' : 'pro_monthly';
+    ent.proExpiresAt = new Date(baseMs + days * 24 * 3600 * 1000).toISOString();
+    ent.ttsCharsLimit = Math.max(ent.ttsCharsLimit, 200_000);
+    ent.asrSecondsLimit = Math.max(ent.asrSecondsLimit, 36_000);
+    if (wasFree) {
+      ent.ttsCharsUsed = 0;
+      ent.asrSecondsUsed = 0;
+      ent.quotaPeriodStart = nowIso;
+    }
+    ent.updatedAt = nowIso;
+    return { ...ent };
   }
 }

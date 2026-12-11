@@ -1,8 +1,22 @@
 import React from 'react';
-import * as Switch from '@radix-ui/react-switch';
-import { ArrowLeftRight, Mic, RotateCcw, SkipForward, Square } from 'lucide-react';
+import * as Tooltip from '@radix-ui/react-tooltip';
+import {
+  ArrowCounterClockwise,
+  ArrowsLeftRight,
+  Eye,
+  EyeSlash,
+  Gauge,
+  Headphones,
+  Lightning,
+  Microphone,
+  Repeat,
+  SkipForward,
+  Waveform,
+} from '@phosphor-icons/react';
 import type { LoopSetting, ShadowMode, UiLocale } from '../../../../core/types';
 import { t } from '../../../../core/i18n';
+import { LOOP_STEPS, SPEED_STEPS } from '../../hooks/navigation';
+import { SoftSoundWave } from './SoftSoundWave';
 
 interface PracticeTransportDockProps {
   locale: UiLocale;
@@ -10,17 +24,21 @@ interface PracticeTransportDockProps {
   playbackRate: number;
   loopTarget: LoopSetting;
   loopIteration: number;
+  blindMasked: boolean;
   autoAdvance: boolean;
   isComparing: boolean;
   isRecording: boolean;
   isComparingPlayback: 'idle' | 'original' | 'user';
   hasUserRecording: boolean;
+  micLevel: number;
+  recordingElapsedMs: number;
   countdownPaused: boolean;
   countdownRemainingMs: number;
   countdownRatio: number;
   onSetMode: (mode: ShadowMode) => void;
   onCycleRate: () => void;
   onCycleLoop: () => void;
+  onToggleBlind: () => void;
   onToggleAutoAdvance: (enabled: boolean) => void;
   onReplay: () => void;
   onToggleRecord: () => void;
@@ -36,11 +54,17 @@ const CountdownBar: React.FC<{
   loopTarget: LoopSetting;
   loopIteration: number;
 }> = ({ locale, countdownPaused, countdownRemainingMs, countdownRatio, loopTarget, loopIteration }) => (
-  <div className="mb-2.5 space-y-1">
-    <div className="h-[2.5px] w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--border-subtle)' }}>
+  <div className="mb-2 space-y-1 px-0.5">
+    <div
+      className="h-1 w-full overflow-hidden rounded-full"
+      style={{ backgroundColor: 'var(--bg-subtle)' }}
+    >
       <div
-        className="countdown-bar-fill h-full w-full"
-        style={{ backgroundColor: 'var(--text-primary)', transform: `scaleX(${countdownRatio})` }}
+        className="countdown-bar-fill h-full w-full rounded-full"
+        style={{
+          backgroundColor: 'var(--accent-primary)',
+          transform: `scaleX(${countdownRatio})`,
+        }}
       />
     </div>
     <div
@@ -61,100 +85,236 @@ const CountdownBar: React.FC<{
   </div>
 );
 
-const InstrumentStrip: React.FC<{
+const PillControlRow: React.FC<{
   locale: UiLocale;
   mode: ShadowMode;
   playbackRate: number;
   loopTarget: LoopSetting;
+  blindMasked: boolean;
   autoAdvance: boolean;
   onSetMode: (mode: ShadowMode) => void;
   onCycleRate: () => void;
   onCycleLoop: () => void;
+  onToggleBlind: () => void;
   onToggleAutoAdvance: (enabled: boolean) => void;
 }> = ({
   locale,
   mode,
   playbackRate,
   loopTarget,
+  blindMasked,
   autoAdvance,
   onSetMode,
   onCycleRate,
   onCycleLoop,
+  onToggleBlind,
   onToggleAutoAdvance,
 }) => {
+  const isSyncMode = mode === 'sync-shadow';
+  const isRateCustom = Math.abs(playbackRate - 1.0) > 0.02;
   const isLoopCustom = loopTarget !== 1;
+  const modeLabel = isSyncMode
+    ? locale === 'en'
+      ? 'Sync'
+      : '同步'
+    : locale === 'en'
+      ? 'Repeat'
+      : '复述';
 
   return (
-    <div className="mb-2.5 flex items-center justify-between gap-1.5">
-      <div
-        className="inline-flex rounded-lg border p-0.5 text-[11.5px] font-medium"
-        style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
-        role="group"
-        aria-label="Shadowing mode"
-      >
-        {(['listen-repeat', 'sync-shadow'] as const).map((option) => {
-          const active = mode === option;
-          return (
-            <button
-              key={option}
-              type="button"
-              onClick={() => onSetMode(option)}
-              className="rounded-md px-2 py-1 whitespace-nowrap"
-              style={{
-                backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-              }}
-            >
-              {option === 'listen-repeat' ? t(locale, 'modeListenRepeat') : t(locale, 'modeSyncShadow')}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={onCycleRate}
-          title="Cycle playback speed"
-          className="tactile-btn hover-border font-mono-tabular h-7 rounded-lg border px-2 text-[11.5px] font-medium"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-        >
-          {playbackRate.toFixed(2).replace(/\.00$/, '.0')}x
-        </button>
-
-        <button
-          type="button"
-          onClick={onCycleLoop}
-          title="Cycle repeat count per sentence"
-          className="tactile-btn hover-border font-mono-tabular h-7 rounded-lg border px-2 text-[11.5px] font-medium"
-          style={{
-            backgroundColor: isLoopCustom ? 'var(--accent-source-soft)' : 'var(--bg-surface)',
-            borderColor: isLoopCustom ? 'var(--accent-source)' : 'var(--border-subtle)',
-            color: isLoopCustom ? 'var(--accent-source)' : 'var(--text-primary)',
-          }}
-        >
-          {loopTarget === 'infinite' ? '∞' : `${loopTarget}x`}
-        </button>
-
-        <label
-          className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-[11.5px]"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-        >
-          <span style={{ color: 'var(--text-secondary)' }}>{t(locale, 'autoToggle')}</span>
-          <Switch.Root
-            checked={autoAdvance}
-            onCheckedChange={onToggleAutoAdvance}
-            aria-label="Auto-continue to next sentence"
-            className="relative h-4 w-7 rounded-full transition-colors"
-            style={{ backgroundColor: autoAdvance ? 'var(--accent-source)' : 'var(--border-strong)' }}
+    <div className="mb-2.5 flex items-center justify-between gap-1 overflow-x-auto">
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            data-sfx={isSyncMode ? 'toggle-off' : 'toggle-on'}
+            onClick={() => onSetMode(isSyncMode ? 'listen-repeat' : 'sync-shadow')}
+            data-active={isSyncMode}
+            aria-label="Toggle shadowing mode"
+            className="q-pill inline-flex h-7 shrink-0 items-center gap-1 px-2.5 text-[11px]"
           >
-            <Switch.Thumb
-              className="block h-3 w-3 rounded-full bg-white shadow transition-transform"
-              style={{ transform: autoAdvance ? 'translateX(14px)' : 'translateX(2px)' }}
-            />
-          </Switch.Root>
-        </label>
+            {isSyncMode ? (
+              <Waveform className="h-3.5 w-3.5 shrink-0" weight="duotone" />
+            ) : (
+              <Headphones className="h-3.5 w-3.5 shrink-0" weight="duotone" />
+            )}
+            <span>{modeLabel}</span>
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content
+            sideOffset={6}
+            className="radix-pop-content z-50 rounded-xl px-2.5 py-1 text-[11px]"
+            style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
+          >
+            {isSyncMode ? t(locale, 'modeSyncShadow') : t(locale, 'modeListenRepeat')}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          data-sfx="cycle"
+          data-sfx-step={Math.max(0, SPEED_STEPS.indexOf(playbackRate))}
+          onClick={onCycleRate}
+          data-active={isRateCustom}
+          title="Cycle playback speed"
+          className="q-pill font-mono-tabular inline-flex h-7 items-center gap-1 px-2 text-[11px]"
+        >
+          <Gauge className="h-3.5 w-3.5 shrink-0" weight="duotone" />
+          <span>{playbackRate.toFixed(2).replace(/\.00$/, '.0')}x</span>
+        </button>
+
+        <button
+          type="button"
+          data-sfx="cycle"
+          data-sfx-step={Math.max(0, LOOP_STEPS.indexOf(loopTarget))}
+          onClick={onCycleLoop}
+          data-active={isLoopCustom}
+          title="Cycle repeat count per sentence"
+          className="q-pill font-mono-tabular inline-flex h-7 items-center gap-1 px-2 text-[11px]"
+        >
+          <Repeat className="h-3.5 w-3.5 shrink-0" weight="duotone" />
+          <span>{loopTarget === 'infinite' ? '∞' : `${loopTarget}x`}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleBlind}
+          data-active={blindMasked}
+          aria-pressed={blindMasked}
+          title={t(locale, 'blindMaskTooltip')}
+          className="q-pill inline-flex h-7 items-center gap-1 px-2 text-[11px]"
+        >
+          {blindMasked ? (
+            <EyeSlash className="h-3.5 w-3.5 shrink-0" weight="duotone" />
+          ) : (
+            <Eye className="h-3.5 w-3.5 shrink-0" weight="duotone" />
+          )}
+          <span>{t(locale, 'blindPillLabel')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onToggleAutoAdvance(!autoAdvance)}
+          data-active={autoAdvance}
+          aria-pressed={autoAdvance}
+          aria-label="Auto-continue to next sentence"
+          className="q-pill inline-flex h-7 items-center gap-1 px-2 text-[11px]"
+        >
+          <Lightning className="h-3.5 w-3.5 shrink-0" weight={autoAdvance ? 'fill' : 'duotone'} />
+          <span>{t(locale, 'autoToggle')}</span>
+        </button>
       </div>
+    </div>
+  );
+};
+
+const JellyTransportRow: React.FC<{
+  locale: UiLocale;
+  isComparing: boolean;
+  isRecording: boolean;
+  isCompareActive: boolean;
+  hasUserRecording: boolean;
+  micLevel: number;
+  recordingElapsedMs: number;
+  onReplay: () => void;
+  onToggleRecord: () => void;
+  onPlayCompareAB: () => void;
+  onNext: () => void;
+}> = ({
+  locale,
+  isComparing,
+  isRecording,
+  isCompareActive,
+  hasUserRecording,
+  micLevel,
+  recordingElapsedMs,
+  onReplay,
+  onToggleRecord,
+  onPlayCompareAB,
+  onNext,
+}) => {
+  const recordBtnLabel = isRecording
+    ? t(locale, 'btnStop')
+    : isComparing
+      ? t(locale, 'btnRetry')
+      : t(locale, 'btnSpeak');
+
+  return (
+    <div className="flex items-end gap-2 pb-1">
+      <button
+        type="button"
+        data-sfx="play"
+        onClick={onReplay}
+        className="q-button-soft flex h-11 w-[58px] shrink-0 flex-col items-center justify-center gap-0.5 text-[10.5px]"
+      >
+        <ArrowCounterClockwise className="h-4 w-4" weight="duotone" />
+        <span className="leading-none">{t(locale, 'btnReplay')}</span>
+      </button>
+
+      <div className="relative flex-1">
+        {isRecording && <span aria-hidden="true" className="q-record-halo" />}
+        <button
+          type="button"
+          data-sfx={isRecording ? 'record-stop' : 'record-start'}
+          onClick={onToggleRecord}
+          className={`relative flex h-12 w-full items-center justify-center gap-2 px-3 text-[13.5px] ${
+            isRecording ? 'q-button-record' : 'q-button'
+          }`}
+        >
+          {isRecording ? (
+            <>
+              <SoftSoundWave
+                micLevel={micLevel}
+                elapsedMs={recordingElapsedMs}
+                active
+                variant="button"
+              />
+              <span>{recordBtnLabel}</span>
+            </>
+          ) : (
+            <>
+              <Microphone className="h-5 w-5 shrink-0" weight="duotone" />
+              <span>{recordBtnLabel}</span>
+              <span className="keycap keycap-inverse">Space</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      <button
+        type="button"
+        data-sfx="play"
+        disabled={!hasUserRecording}
+        onClick={onPlayCompareAB}
+        className="q-button-soft flex h-11 w-[54px] shrink-0 flex-col items-center justify-center gap-0.5 text-[10.5px] disabled:opacity-35"
+        style={
+          isCompareActive
+            ? {
+                backgroundColor: 'var(--accent-primary-soft)',
+                borderColor: 'var(--accent-primary)',
+                color: 'var(--accent-primary-ink)',
+              }
+            : undefined
+        }
+      >
+        <ArrowsLeftRight className="h-4 w-4" weight="duotone" />
+        <span className="leading-none">{t(locale, 'btnCompare')}</span>
+      </button>
+
+      <button
+        type="button"
+        data-sfx="next"
+        onClick={onNext}
+        className={`flex h-11 w-[58px] shrink-0 flex-col items-center justify-center gap-0.5 text-[10.5px] ${
+          isComparing ? 'q-button-highlight' : 'q-button-soft'
+        }`}
+      >
+        <SkipForward className="h-4 w-4" weight={isComparing ? 'fill' : 'duotone'} />
+        <span className="leading-none">{t(locale, 'btnNext')}</span>
+      </button>
     </div>
   );
 };
@@ -165,35 +325,29 @@ export const PracticeTransportDock: React.FC<PracticeTransportDockProps> = ({
   playbackRate,
   loopTarget,
   loopIteration,
+  blindMasked,
   autoAdvance,
   isComparing,
   isRecording,
   isComparingPlayback,
   hasUserRecording,
+  micLevel,
+  recordingElapsedMs,
   countdownPaused,
   countdownRemainingMs,
   countdownRatio,
   onSetMode,
   onCycleRate,
   onCycleLoop,
+  onToggleBlind,
   onToggleAutoAdvance,
   onReplay,
   onToggleRecord,
   onPlayCompareAB,
   onNext,
-}) => {
-  const isCompareActive = isComparingPlayback !== 'idle';
-  const recordBtnLabel = isRecording
-    ? t(locale, 'btnStop')
-    : isComparing
-      ? t(locale, 'btnRetry')
-      : t(locale, 'btnSpeak');
-
-  return (
-    <div
-      className="shrink-0 border-t px-3.5 pb-3 pt-2.5"
-      style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
-    >
+}) => (
+  <div className="shrink-0 px-3 pb-3 pt-1">
+    <div className="q-dock px-3 pb-2.5 pt-2.5">
       {isComparing && autoAdvance && (
         <CountdownBar
           locale={locale}
@@ -205,90 +359,39 @@ export const PracticeTransportDock: React.FC<PracticeTransportDockProps> = ({
         />
       )}
 
-      <InstrumentStrip
+      <PillControlRow
         locale={locale}
         mode={mode}
         playbackRate={playbackRate}
         loopTarget={loopTarget}
+        blindMasked={blindMasked}
         autoAdvance={autoAdvance}
         onSetMode={onSetMode}
         onCycleRate={onCycleRate}
         onCycleLoop={onCycleLoop}
+        onToggleBlind={onToggleBlind}
         onToggleAutoAdvance={onToggleAutoAdvance}
       />
 
-      <div className="grid grid-cols-4 gap-2">
-        <button
-          type="button"
-          onClick={onReplay}
-          className="tactile-btn hover-surface flex h-12 flex-col items-center justify-center gap-0.5 rounded-xl border text-[11.5px] font-medium"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-        >
-          <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.9} />
-          <span className="inline-flex items-center gap-1">
-            {t(locale, 'btnReplay')} <span className="keycap">R</span>
-          </span>
-        </button>
+      <JellyTransportRow
+        locale={locale}
+        isComparing={isComparing}
+        isRecording={isRecording}
+        isCompareActive={isComparingPlayback !== 'idle'}
+        hasUserRecording={hasUserRecording}
+        micLevel={micLevel}
+        recordingElapsedMs={recordingElapsedMs}
+        onReplay={onReplay}
+        onToggleRecord={onToggleRecord}
+        onPlayCompareAB={onPlayCompareAB}
+        onNext={onNext}
+      />
 
-        <button
-          type="button"
-          onClick={onToggleRecord}
-          className="tactile-btn flex h-12 flex-col items-center justify-center gap-0.5 rounded-xl text-[11.5px] font-semibold"
-          style={{
-            backgroundColor: isRecording ? 'var(--accent-record)' : 'var(--text-primary)',
-            color: isRecording ? '#FFFFFF' : 'var(--bg-canvas)',
-          }}
-        >
-          {isRecording ? (
-            <Square className="h-3.5 w-3.5" fill="currentColor" />
-          ) : (
-            <Mic className="h-3.5 w-3.5" strokeWidth={2} />
-          )}
-          <span className="inline-flex items-center gap-1">
-            {recordBtnLabel}
-            <span className="keycap keycap-inverse">Space</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          disabled={!hasUserRecording}
-          onClick={onPlayCompareAB}
-          className="tactile-btn hover-surface flex h-12 flex-col items-center justify-center gap-0.5 rounded-xl border text-[11.5px] font-medium disabled:opacity-40"
-          style={{
-            backgroundColor: isCompareActive ? 'var(--accent-source-soft)' : 'var(--bg-surface)',
-            borderColor: isCompareActive ? 'var(--accent-source)' : 'var(--border-subtle)',
-            color: isCompareActive ? 'var(--accent-source)' : 'var(--text-primary)',
-          }}
-        >
-          <ArrowLeftRight className="h-3.5 w-3.5" strokeWidth={1.9} />
-          <span className="inline-flex items-center gap-1">
-            {t(locale, 'btnCompare')} <span className="keycap">A</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onNext}
-          className="tactile-btn hover-surface flex h-12 flex-col items-center justify-center gap-0.5 rounded-xl border text-[11.5px] font-medium"
-          style={{
-            backgroundColor: isComparing ? 'var(--text-primary)' : 'var(--bg-surface)',
-            color: isComparing ? 'var(--bg-canvas)' : 'var(--text-primary)',
-            borderColor: isComparing ? 'var(--text-primary)' : 'var(--border-subtle)',
-          }}
-        >
-          <SkipForward className="h-3.5 w-3.5" strokeWidth={1.9} />
-          <span className="inline-flex items-center gap-1">
-            {t(locale, 'btnNext')} <span className={isComparing ? 'keycap keycap-inverse' : 'keycap'}>N</span>
-          </span>
-        </button>
-      </div>
-
-      <p className="mt-2 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
+      <p className="mt-1.5 text-center text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
         {t(locale, 'pttFooterHintPrefix')}{' '}
         <strong style={{ color: 'var(--text-secondary)' }}>Shift+Space</strong>{' '}
         {t(locale, 'pttFooterHintSuffix')}
       </p>
     </div>
-  );
-};
+  </div>
+);

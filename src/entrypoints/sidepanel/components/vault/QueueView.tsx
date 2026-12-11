@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { MagnifyingGlass } from '@phosphor-icons/react';
 import { isVideoSegmentAudio, type ShadowUnit, type UiLocale } from '../../../../core/types';
 import { t } from '../../../../core/i18n';
+import { ShadoloMascot } from '../../../shared/ShadoloMascot';
 
 export function getScorePillStyle(score: number): { backgroundColor: string; color: string } {
   if (score >= 80) {
@@ -41,8 +42,9 @@ export const QueueView: React.FC<QueueViewProps> = ({
   if (units.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-        <p className="text-[14px] font-medium">{t(locale, 'noQueueTitle')}</p>
-        <p className="mt-1 text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+        <ShadoloMascot mood="listen" size="xl" animate="float" className="mb-3" />
+        <p className="text-[14.5px] font-bold">{t(locale, 'noQueueTitle')}</p>
+        <p className="mt-1.5 max-w-[260px] text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
           {t(locale, 'noQueueDesc')}
         </p>
       </div>
@@ -51,12 +53,16 @@ export const QueueView: React.FC<QueueViewProps> = ({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 border-b px-3.5 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+      <div className="shrink-0 px-3.5 pb-2 pt-1">
         <div
-          className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+          className="flex items-center gap-2 rounded-full border px-3 py-2"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            boxShadow: 'var(--shadow-card)',
+          }}
         >
-          <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+          <MagnifyingGlass className="h-4 w-4 shrink-0" weight="duotone" style={{ color: 'var(--text-muted)' }} />
           <input
             type="text"
             value={query}
@@ -67,7 +73,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
         </div>
       </div>
 
-      <div className="studio-scroll flex-1 space-y-2 overflow-y-auto px-3.5 py-3">
+      <div className="studio-scroll flex-1 space-y-2.5 overflow-y-auto px-3.5 pb-4 pt-1">
         {filtered.map(({ unit, idx }) => {
           const isCurrent = idx === currentIndex;
           const score = scoresByIndex[idx];
@@ -76,14 +82,18 @@ export const QueueView: React.FC<QueueViewProps> = ({
               key={unit.id}
               type="button"
               onClick={() => onJumpTo(idx)}
-              className="tactile-btn hover-border flex w-full flex-col gap-1.5 rounded-xl border p-3 text-left"
-              style={{
-                backgroundColor: isCurrent ? 'var(--accent-source-soft)' : 'var(--bg-surface)',
-                borderColor: isCurrent ? 'var(--accent-source)' : 'var(--border-subtle)',
-              }}
+              className={`tactile-btn flex w-full flex-col gap-1.5 p-3.5 text-left ${
+                isCurrent ? 'q-card-focus' : 'q-card hover-border'
+              }`}
             >
               <div className="flex items-center justify-between text-[11px] font-mono-tabular">
-                <span style={{ color: isCurrent ? 'var(--accent-source)' : 'var(--text-secondary)' }}>
+                <span
+                  className="rounded-full px-2 py-0.5 font-bold"
+                  style={{
+                    backgroundColor: isCurrent ? 'var(--accent-primary-soft)' : 'var(--bg-subtle)',
+                    color: isCurrent ? 'var(--accent-primary-ink)' : 'var(--text-secondary)',
+                  }}
+                >
                   #{String(idx + 1).padStart(2, '0')}
                   {isVideoSegmentAudio(unit.audio) &&
                     ` · ${Math.floor(unit.audio.startMs / 60000)}:${String(
@@ -91,12 +101,12 @@ export const QueueView: React.FC<QueueViewProps> = ({
                     ).padStart(2, '0')}`}
                 </span>
                 {score !== undefined && (
-                  <span className="rounded-md px-1.5 py-0.5 font-semibold" style={getScorePillStyle(score)}>
+                  <span className="rounded-full px-2 py-0.5 font-bold" style={getScorePillStyle(score)}>
                     {score}%
                   </span>
                 )}
               </div>
-              <p className="line-clamp-3 text-[13.5px] leading-snug">{unit.text}</p>
+              <p className="line-clamp-3 text-[13.5px] font-medium leading-relaxed">{unit.text}</p>
             </button>
           );
         })}

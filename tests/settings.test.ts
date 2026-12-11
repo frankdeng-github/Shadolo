@@ -18,6 +18,7 @@ describe('settings persistence and zero env-key leakage', () => {
   it('returns clean defaults with empty BYOK API keys when storage is empty', async () => {
     const loaded = await loadSettings();
     expect(loaded.ttsProvider).toBe(DEFAULT_SETTINGS.ttsProvider);
+    expect(loaded.uiPalette).toBe('mint');
     expect(loaded.googleCloud.apiKey).toBe('');
     expect(loaded.gemini.apiKey).toBe('');
     expect(loaded.openaiCompat.apiKey).toBe('');
@@ -29,15 +30,29 @@ describe('settings persistence and zero env-key leakage', () => {
   it('persists and deep-merges partial settings without losing nested defaults', async () => {
     await saveSettings({
       ...DEFAULT_SETTINGS,
+      uiPalette: 'apricot',
       ttsProvider: 'google-cloud',
       googleCloud: { apiKey: 'user-entered-key', voice: 'en-GB-Chirp3-HD-Aoede' },
     });
 
     const loaded = await loadSettings();
+    expect(loaded.uiPalette).toBe('apricot');
     expect(loaded.ttsProvider).toBe('google-cloud');
     expect(loaded.googleCloud.apiKey).toBe('user-entered-key');
     expect(loaded.googleCloud.voice).toBe('en-GB-Chirp3-HD-Aoede');
     expect(loaded.gemini.model).toBe(DEFAULT_SETTINGS.gemini.model);
+  });
+
+  it('backfills uiPalette to mint when loading legacy persisted settings without uiPalette', async () => {
+    localStorage.setItem(
+      'shadolo_user_settings_v1',
+      JSON.stringify({ theme: 'dark', playbackRate: 0.85 }),
+    );
+    const loaded = await loadSettings();
+    expect(loaded.uiPalette).toBe('mint');
+    expect(loaded.uiSoundEffects).toBe(true);
+    expect(loaded.theme).toBe('dark');
+    expect(loaded.playbackRate).toBe(0.85);
   });
 
   it('recovers gracefully to clean defaults if localStorage contains corrupted JSON', async () => {
@@ -53,6 +68,16 @@ describe('settings persistence and zero env-key leakage', () => {
 
 describe('voice presets voiceId mapping', () => {
   it('builds Google Cloud quick voice options using voiceId', () => {
+    expect(GOOGLE_CLOUD_VOICES.map((v) => v.voiceId)).toEqual([
+      'en-US-Chirp3-HD-Aoede',
+      'en-US-Chirp3-HD-Puck',
+      'en-US-Chirp3-HD-Charon',
+      'en-US-Chirp3-HD-Kore',
+      'en-US-Chirp3-HD-Zephyr',
+      'en-US-Chirp3-HD-Fenrir',
+      'en-GB-Chirp3-HD-Aoede',
+      'en-US-Neural2-F',
+    ]);
     const options = getGoogleCloudQuickVoiceOptions();
     expect(options.length).toBe(GOOGLE_CLOUD_VOICES.length);
     expect(options[0]?.voice).toBe(GOOGLE_CLOUD_VOICES[0].voiceId);

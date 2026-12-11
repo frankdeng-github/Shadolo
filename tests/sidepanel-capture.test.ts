@@ -1,0 +1,245 @@
+import 'fake-indexeddb/auto';
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getNonWatchVideoPageError } from '../src/content/article-extract';
+import { respondWithYouTubeCaptions } from '../src/content/video-bridge-client';
+import { App } from '../src/entrypoints/sidepanel/App';
+import type { IncomingContentPayload, RuntimeMessage } from '../src/core/types';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function flushMicrotasks(ticks = 6): Promise<void> {
+  for (let i = 0; i < ticks; i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+}
+
+describe('Side Panel boot stability and active-tab YouTube capture', () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+  let storageGetCalls = 0;
+  let sendMessageMock: ReturnType<typeof vi.fn>;
+  let tabsQueryMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.innerHTML = '';
+    document.body.appendChild(container);
+    storageGetCalls = 0;
+
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+
+    tabsQueryMock = vi.fn().mockResolvedValue([
+      {
+        id: 42,
+        url: 'https://www.youtube.com/watch?v=demo1234567',
+        title: 'Vietnam Vlog - YouTube',
+      },
+    ]);
+
+    sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      storage: {
+        local: {
+          get: vi.fn(async (key: string) => {
+            storageGetCalls++;
+            if (key === 'shadolo_cloud_auth_v1') {
+              return {
+                shadolo_cloud_auth_v1: {
+                  accessToken: null,
+                  refreshToken: null,
+                  profile: null,
+                  entitlement: null,
+                  installFingerprint: 'test-fp',
+                  lastSyncAtMs: 0,
+                  onboardingDismissed: true,
+                },
+              };
+            }
+            return {};
+          }),
+          set: vi.fn(async () => {}),
+        },
+        session: {
+          get: vi.fn(async () => ({})),
+          remove: vi.fn(async () => {}),
+        },
+        onChanged: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+      },
+      tabs: {
+        query: tabsQueryMock,
+        onUpdated: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+      },
+      runtime: {
+        sendMessage: sendMessageMock,
+        onMessage: {
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+        },
+      },
+    };
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount();
+      });
+      root = null;
+    }
+    vi.restoreAllMocks();
+  });
+
+  it('boots once without infinite re-render storm and loads YouTube video when clicking Load Page', async () => {
+    let resolveCapture!: (val: { ok: boolean; payload: IncomingContentPayload }) => void;
+    const capturePromise = new Promise<{ ok: boolean; payload: IncomingContentPayload }>((res) => {
+      resolveCapture = res;
+    });
+
+    sendMessageMock.mockImplementation((msg: RuntimeMessage) => {
+      if (msg.type === 'SHADOLO_REQUEST_ACTIVE_TAB_CONTEXT') {
+        return capturePromise;
+      }
+      return Promise.resolve({ ok: true });
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(App));
+    });
+    await flushMicrotasks(8);
+
+    const bootGetCount = storageGetCalls;
+    // Wait briefly and confirm settings/auth are NOT re-queried in an infinite loop
+    await flushMicrotasks(6);
+    expect(storageGetCalls).toBe(bootGetCount);
+    expect(bootGetCount).toBeLessThanOrEqual(4);
+
+    const loadButton = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Load Page'),
+    );
+    expect(loadButton).toBeTruthy();
+
+    await act(async () => {
+      loadButton!.click();
+    });
+
+    expect(loadButton!.disabled).toBe(true);
+    expect(loadButton!.getAttribute('aria-busy')).toBe('true');
+    expect(sendMessageMock).toHaveBeenCalledWith({
+      type: 'SHADOLO_REQUEST_ACTIVE_TAB_CONTEXT',
+      tabId: 42,
+    });
+
+    resolveCapture({
+      ok: true,
+      payload: {
+        sourceKind: 'youtube',
+        sourceUrl: 'https://www.youtube.com/watch?v=demo1234567',
+        sourceTitle: 'Vietnam Vlog',
+        tabId: 42,
+        videoId: 'demo1234567',
+        activeTrackLang: 'en',
+        tracks: [{ languageCode: 'en', name: 'English', isAutoGenerated: false }],
+        segments: [
+          { text: 'Welcome back to a new video guys.', startMs: 0, durationMs: 1000 },
+          { text: 'Today we are in Ho Chi Minh City, Vietnam.', startMs: 1000, durationMs: 4000 },
+        ],
+      },
+    });
+    await flushMicrotasks(8);
+
+    expect(container.textContent).toContain('Welcome back to a new video guys.');
+    // Confirm playback was started and NOT immediately paused by a boot-effect dispose loop
+    const pauseCalls = sendMessageMock.mock.calls.filter(
+      ([m]) => (m as RuntimeMessage).type === 'SHADOLO_VIDEO_PAUSE',
+    );
+    const playCalls = sendMessageMock.mock.calls.filter(
+      ([m]) => (m as RuntimeMessage).type === 'SHADOLO_VIDEO_PLAY_SEGMENT',
+    );
+    expect(playCalls.length).toBeGreaterThanOrEqual(1);
+    expect(pauseCalls.length).toBe(0);
+
+    // User can exit the active practice session back to the Home landing view via the header Back button
+    const backBtn = container.querySelector<HTMLButtonElement>('button[aria-label*="Back to Home"]');
+    expect(backBtn).toBeTruthy();
+    await act(async () => {
+      backBtn!.click();
+    });
+    await flushMicrotasks(6);
+
+    const loadButtonAfterExit = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Load Page'),
+    );
+    expect(loadButtonAfterExit).toBeTruthy();
+  });
+
+  it('blocks accidental article scraping on Netflix profile/browse and YouTube homepages', () => {
+    expect(getNonWatchVideoPageError('https://www.netflix.com/browse')).toContain('netflix.com/watch');
+    expect(getNonWatchVideoPageError('https://www.netflix.com/watch/80100172')).toBeNull();
+    expect(getNonWatchVideoPageError('https://help.netflix.com/en/node/123')).toBeNull();
+    expect(getNonWatchVideoPageError('https://www.youtube.com/')).toContain('youtube.com/watch');
+    expect(getNonWatchVideoPageError('https://www.youtube.com/watch?v=demo1234567')).toBeNull();
+    expect(getNonWatchVideoPageError('https://www.youtube.com/shorts/abc123')).toBeNull();
+    expect(getNonWatchVideoPageError('https://developer.mozilla.org/en-US/docs/Web')).toBeNull();
+  });
+
+  it('shows inline error alert and re-enables Load Page button when capture fails', async () => {
+    sendMessageMock.mockImplementation((msg: RuntimeMessage) => {
+      if (msg.type === 'SHADOLO_REQUEST_ACTIVE_TAB_CONTEXT') {
+        return Promise.resolve({ ok: false, error: 'No captions found on this tab.' });
+      }
+      return Promise.resolve({ ok: true });
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(App));
+    });
+    await flushMicrotasks(6);
+
+    const loadButton = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Load Page'),
+    );
+    expect(loadButton).toBeTruthy();
+
+    await act(async () => {
+      loadButton!.click();
+    });
+    await flushMicrotasks(6);
+
+    expect(loadButton!.disabled).toBe(false);
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('No captions found on this tab.');
+  });
+
+  it('fails fast with SHADOLO_YT_BRIDGE_MISSING when YouTube MAIN-world bridge is absent', async () => {
+    const start = Date.now();
+    const response = await new Promise<{ ok?: boolean; error?: string }>((resolve) => {
+      respondWithYouTubeCaptions((res) => resolve(res as { ok?: boolean; error?: string }));
+    });
+    const elapsedMs = Date.now() - start;
+
+    expect(response.ok).toBe(false);
+    expect(response.error).toBe('SHADOLO_YT_BRIDGE_MISSING');
+    expect(elapsedMs).toBeLessThan(200);
+  });
+});

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle } from 'lucide-react';
+import { WarningCircle } from '@phosphor-icons/react';
 import {
   isVideoSegmentAudio,
   type AsrPrivacyMode,
@@ -12,15 +12,13 @@ import {
   type UserSettings,
 } from '../../../core/types';
 import { t } from '../../../core/i18n';
+import type { CheckinRewardsState } from '../../../core/checkin-rewards';
 import { getAutoAdvanceDelayMs, type SessionState } from '../../../core/session-machine';
 import { getRewardTier } from '../../../core/rewards';
 import { synthesizeDeterministicPeaks } from '../../../audio/waveform';
-import { ScoreRewardBanner } from './ScoreRewardBanner';
 import { EmptyLandingView } from './practice/EmptyLandingView';
 import { PracticeMetaStrip } from './practice/PracticeMetaStrip';
-import { SentenceStageCard } from './practice/SentenceStageCard';
-import { WaveformAndTranscriptDeck } from './practice/WaveformAndTranscriptDeck';
-import { SessionScriptDeck } from './practice/SessionScriptDeck';
+import { LyricFocusStream } from './practice/LyricFocusStream';
 import { PracticeTransportDock } from './practice/PracticeTransportDock';
 
 interface PracticeStageProps {
@@ -44,6 +42,10 @@ interface PracticeStageProps {
   lastAutoCapturedWords: string[];
   recentSessions?: SessionProgressRecord[];
   resumingSessionId?: string | null;
+  isCapturing?: boolean;
+  captureError?: string | null;
+  checkinState?: CheckinRewardsState;
+  onOpenCheckin?: () => void;
   onResumeSession?: (session: SessionProgressRecord) => void;
   onDeleteRecentSession?: (sessionId: string) => void;
   onCaptureActiveTab: () => void;
@@ -163,21 +165,21 @@ const StageStatusBanners: React.FC<{
   <>
     {isAdPaused && (
       <div
-        className="flex items-center gap-2 rounded-lg border px-3 py-2 text-[12px]"
+        className="mb-2.5 flex items-center gap-2 rounded-2xl border px-3 py-2 text-[12px] font-medium"
         style={{
-          backgroundColor: 'var(--semantic-close-soft)',
-          borderColor: 'var(--semantic-close)',
-          color: 'var(--semantic-close)',
+          backgroundColor: 'var(--accent-highlight-soft)',
+          borderColor: 'var(--accent-highlight)',
+          color: 'var(--accent-highlight-ink)',
         }}
       >
-        <AlertCircle className="h-4 w-4 shrink-0" />
+        <WarningCircle className="h-4 w-4 shrink-0" weight="duotone" />
         <span>{t(locale, 'adPausedNotice')}</span>
       </div>
     )}
 
     {isError && errorMessage && (
       <div
-        className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-[12.5px]"
+        className="mb-2.5 flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 text-[12px] font-medium"
         style={{
           backgroundColor: 'var(--semantic-missed-soft)',
           borderColor: 'var(--semantic-missed)',
@@ -190,8 +192,7 @@ const StageStatusBanners: React.FC<{
             <button
               type="button"
               onClick={onOpenMicSetup}
-              className="tactile-btn rounded-md px-2.5 py-1 text-[11.5px] font-semibold"
-              style={{ backgroundColor: 'var(--text-primary)', color: 'var(--bg-canvas)' }}
+              className="q-button-highlight px-2.5 py-1 text-[11px]"
             >
               {t(locale, 'micSetupBtn')}
             </button>
@@ -199,7 +200,7 @@ const StageStatusBanners: React.FC<{
           <button
             type="button"
             onClick={onReplay}
-            className="tactile-btn rounded-md px-2 py-1 text-[11.5px] font-medium"
+            className="tactile-btn rounded-full px-2.5 py-1 text-[11px] font-semibold"
             style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
           >
             {t(locale, 'retryBtn')}
@@ -219,8 +220,12 @@ export const PracticeStage: React.FC<PracticeStageProps> = (props) => {
     return (
       <EmptyLandingView
         locale={locale}
+        checkinState={props.checkinState}
         recentSessions={props.recentSessions ?? []}
         resumingSessionId={props.resumingSessionId ?? null}
+        isCapturing={Boolean(props.isCapturing)}
+        captureError={props.captureError ?? null}
+        onOpenCheckin={props.onOpenCheckin}
         onResumeSession={props.onResumeSession}
         onDeleteRecentSession={props.onDeleteRecentSession}
         onCaptureActiveTab={props.onCaptureActiveTab}
@@ -240,7 +245,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = (props) => {
   const sourcePeaks =
     currentUnit.audio.kind === 'tts-blob'
       ? currentUnit.audio.peaks
-      : synthesizeDeterministicPeaks(currentUnit.text.length * 31 + currentUnit.index, 48);
+      : synthesizeDeterministicPeaks(currentUnit.text.length * 31 + currentUnit.index, 40);
   const sourceDurationMs = getSourceDurationMs(currentUnit);
   const scoreTier = state.latestScore ? getRewardTier(state.latestScore.score) : null;
   const showCardSheen =
@@ -252,106 +257,76 @@ export const PracticeStage: React.FC<PracticeStageProps> = (props) => {
     <div
       className="flex min-h-0 flex-1 flex-col"
       onMouseEnter={() => {
-        if (isComparing && state.autoAdvance && !countdownPaused) {
-          setCountdownPaused(true);
-        }
+        if (isComparing && state.autoAdvance && !countdownPaused) setCountdownPaused(true);
       }}
     >
       <PracticeMetaStrip
         locale={locale}
         settings={settings}
         currentUnit={currentUnit}
-        currentIndex={state.currentIndex}
-        totalUnits={state.units.length}
         tracks={props.tracks}
         activeTrackCode={props.activeTrackCode}
-        blindMasked={state.blindMasked}
-        isBookmarked={props.isBookmarked}
+        isCapturing={props.isCapturing}
+        onCaptureActiveTab={props.onCaptureActiveTab}
         onSelectTrack={props.onSelectTrack}
         onSelectVoicePreset={props.onSelectVoicePreset}
-        onToggleBlind={props.onToggleBlind}
-        onToggleBookmark={props.onToggleBookmark}
       />
 
-      <div className="studio-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3.5">
-        <div className="shrink-0 space-y-3">
-          <StageStatusBanners
-            locale={locale}
-            isAdPaused={state.isAdPaused}
-            isError={state.phase === 'error'}
-            errorMessage={state.errorMessage}
-            onOpenMicSetup={props.onOpenMicSetup}
-            onReplay={props.onReplay}
-          />
-
-          {isComparing && (
-            <ScoreRewardBanner
-              locale={locale}
-              latestScore={state.latestScore}
-              attemptToken={state.attemptToken}
-              comboStreak={state.comboStreak}
-              playbackRate={props.playbackRate}
-              rewardFeedbackMode={settings.rewardFeedbackMode}
-              onToggleRewardSound={props.onToggleRewardSound}
-            />
-          )}
-
-          <SentenceStageCard
-            locale={locale}
-            currentUnit={currentUnit}
-            attemptToken={state.attemptToken}
-            isComparing={isComparing}
-            blindMasked={state.blindMasked}
-            latestScore={state.latestScore}
-            scoreTier={scoreTier}
-            showCardSheen={showCardSheen}
-            mistakeWordsMap={props.mistakeWordsMap}
-            lastAutoCapturedWords={props.lastAutoCapturedWords}
-            onToggleBlind={props.onToggleBlind}
-            onSpeakWord={props.onSpeakWord}
-            onToggleMistakeWord={props.onToggleMistakeWord}
-            onIgnoreMistakeWord={props.onIgnoreMistakeWord}
-            onOpenMistakesTab={props.onOpenMistakesTab}
-          />
-
-          <WaveformAndTranscriptDeck
-            locale={locale}
-            currentUnit={currentUnit}
-            mode={state.mode}
-            isComparing={isComparing}
-            isRecording={isRecording}
-            isSynthesizing={isSynthesizing}
-            isPlaying={isPlaying}
-            sourcePeaks={sourcePeaks}
-            sourceDurationMs={sourceDurationMs}
-            sourceProgress={props.sourceProgress}
-            userProgress={props.userProgress}
-            isComparingPlayback={isComparingPlayback}
-            micLevel={props.micLevel}
-            recordingElapsedMs={props.recordingElapsedMs}
-            userRecordingPeaks={props.userRecordingPeaks}
-            userRecordingDurationMs={props.userRecordingDurationMs}
-            asrMode={props.asrMode}
-            liveTranscript={state.liveTranscript}
-            latestScore={state.latestScore}
-            onToggleRecord={props.onToggleRecord}
-            onPlayOriginalOnly={props.onPlayOriginalOnly}
-            onPlayUserOnly={props.onPlayUserOnly}
-            onPlayCompareAB={props.onPlayCompareAB}
-          />
-        </div>
-
-        <SessionScriptDeck
+      <div className="studio-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-2">
+        <StageStatusBanners
           locale={locale}
+          isAdPaused={state.isAdPaused}
+          isError={state.phase === 'error'}
+          errorMessage={state.errorMessage}
+          onOpenMicSetup={props.onOpenMicSetup}
+          onReplay={props.onReplay}
+        />
+
+        <LyricFocusStream
+          locale={locale}
+          settings={settings}
           sessionId={state.sessionId}
           units={state.units}
           currentIndex={state.currentIndex}
           scoresByIndex={state.scoresByIndex}
           comboStreak={state.comboStreak}
-          bestComboStreak={state.bestComboStreak}
+          attemptToken={state.attemptToken}
+          mode={state.mode}
           blindMasked={state.blindMasked}
+          isBookmarked={props.isBookmarked}
           isComparing={isComparing}
+          isRecording={isRecording}
+          isSynthesizing={isSynthesizing}
+          isPlaying={isPlaying}
+          playbackRate={props.playbackRate}
+          sourcePeaks={sourcePeaks}
+          sourceDurationMs={sourceDurationMs}
+          sourceProgress={props.sourceProgress}
+          userProgress={props.userProgress}
+          isComparingPlayback={isComparingPlayback}
+          micLevel={props.micLevel}
+          recordingElapsedMs={props.recordingElapsedMs}
+          userRecordingPeaks={props.userRecordingPeaks}
+          userRecordingDurationMs={props.userRecordingDurationMs}
+          asrMode={props.asrMode}
+          liveTranscript={state.liveTranscript}
+          latestScore={state.latestScore}
+          scoreTier={scoreTier}
+          showCardSheen={showCardSheen}
+          mistakeWordsMap={props.mistakeWordsMap}
+          lastAutoCapturedWords={props.lastAutoCapturedWords}
           onJumpToUnit={props.onJumpToUnit}
+          onToggleBlind={props.onToggleBlind}
+          onToggleBookmark={props.onToggleBookmark}
+          onToggleRewardSound={props.onToggleRewardSound}
+          onSpeakWord={props.onSpeakWord}
+          onToggleMistakeWord={props.onToggleMistakeWord}
+          onIgnoreMistakeWord={props.onIgnoreMistakeWord}
+          onOpenMistakesTab={props.onOpenMistakesTab}
+          onToggleRecord={props.onToggleRecord}
+          onPlayOriginalOnly={props.onPlayOriginalOnly}
+          onPlayUserOnly={props.onPlayUserOnly}
+          onPlayCompareAB={props.onPlayCompareAB}
         />
       </div>
 
@@ -361,17 +336,21 @@ export const PracticeStage: React.FC<PracticeStageProps> = (props) => {
         playbackRate={props.playbackRate}
         loopTarget={state.loopTarget}
         loopIteration={state.loopIteration}
+        blindMasked={state.blindMasked}
         autoAdvance={state.autoAdvance}
         isComparing={isComparing}
         isRecording={isRecording}
         isComparingPlayback={isComparingPlayback}
         hasUserRecording={Boolean(props.userRecordingPeaks)}
+        micLevel={props.micLevel}
+        recordingElapsedMs={props.recordingElapsedMs}
         countdownPaused={countdownPaused}
         countdownRemainingMs={countdownRemainingMs}
         countdownRatio={countdownRatio}
         onSetMode={props.onSetMode}
         onCycleRate={props.onCycleRate}
         onCycleLoop={props.onCycleLoop}
+        onToggleBlind={props.onToggleBlind}
         onToggleAutoAdvance={props.onToggleAutoAdvance}
         onReplay={props.onReplay}
         onToggleRecord={props.onToggleRecord}

@@ -91,16 +91,30 @@ export interface TtsCacheStore {
   put(key: string, value: ArrayBuffer, contentType: string): Promise<void>;
 }
 
+export interface DailyUsageRecordParams {
+  userId: string;
+  ttsChars: number;
+  ttsCacheHit: boolean;
+  asrSeconds: number;
+  providerTts: string;
+  providerAsr: string;
+}
+
 export interface DataStore {
   getLatestOtp(email: string): Promise<OtpChallengeRecord | null>;
-  createOtp(email: string, codeHash: string, expiresAtIso: string): Promise<void>;
+  createOtp(email: string, codeHash: string, expiresAtIso: string): Promise<OtpChallengeRecord>;
   incrementOtpAttempts(id: string): Promise<number>;
-  consumeOtp(id: string): Promise<void>;
+  consumeOtp(id: string): Promise<boolean>;
+
+  findExistingUserByEmail(
+    email: string,
+  ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord } | null>;
 
   findOrCreateUserByEmail(
     email: string,
     installFingerprint: string | null,
     trialPolicy: { days: number; ttsCharsLimit: number; asrSecondsLimit: number },
+    options?: { knownNewUser?: boolean },
   ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord; isNewUser: boolean }>;
 
   getProfileAndEntitlement(
@@ -118,14 +132,7 @@ export interface DataStore {
     asrSeconds: number,
   ): Promise<QuotaCheckResult>;
 
-  recordDailyUsage(params: {
-    userId: string;
-    ttsChars: number;
-    ttsCacheHit: boolean;
-    asrSeconds: number;
-    providerTts: string;
-    providerAsr: string;
-  }): Promise<void>;
+  recordDailyUsage(params: DailyUsageRecordParams): Promise<void>;
 
   redeemCodeAtomic(userId: string, code: string): Promise<RedeemResult>;
 
@@ -134,4 +141,11 @@ export interface DataStore {
 
   listDueTrialReminders(windowHours: number): Promise<Array<{ userId: string; email: string; trialEndsAt: string }>>;
   markTrialReminderSent(userId: string): Promise<void>;
+
+  getRewardsLedger(userId: string): Promise<Record<string, unknown> | null>;
+  saveRewardsLedger(userId: string, ledger: Record<string, unknown>): Promise<void>;
+  listAllRewardsLedgers(): Promise<
+    Array<{ userId: string; email: string | null; ledger: Record<string, unknown> }>
+  >;
+  grantProDurationDays(userId: string, days: number): Promise<EntitlementRecord | null>;
 }

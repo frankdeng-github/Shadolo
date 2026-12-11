@@ -1,5 +1,13 @@
 import React from 'react';
-import { Cloud, CloudOff, Crown, LogOut, RefreshCw, Sparkles, X } from 'lucide-react';
+import {
+  ArrowsClockwise,
+  Cloud,
+  CloudSlash,
+  Crown,
+  SignOut,
+  Sparkle,
+  X,
+} from '@phosphor-icons/react';
 import type { CloudAuthState, EntitlementSnapshot, UiLocale } from '../../../core/types';
 import {
   computeQuotaRatios,
@@ -65,16 +73,17 @@ export const AccountBanner: React.FC<AccountBannerProps> = ({
 
   return (
     <div
-      className="flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-2"
+      className="mx-3 mb-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl border px-3 py-2"
       style={{
-        backgroundColor: urgent ? 'var(--semantic-close-soft)' : 'var(--accent-source-soft)',
-        borderColor: 'var(--border-subtle)',
+        backgroundColor: urgent ? 'var(--accent-highlight-soft)' : 'var(--accent-primary-soft)',
+        borderColor: urgent ? 'var(--accent-highlight)' : 'var(--accent-primary)',
       }}
     >
-      <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium">
+      <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-semibold">
         <Crown
-          className="h-3.5 w-3.5 shrink-0"
-          style={{ color: urgent ? 'var(--semantic-close)' : 'var(--accent-source)' }}
+          className="h-4 w-4 shrink-0"
+          weight="duotone"
+          style={{ color: urgent ? 'var(--accent-highlight-ink)' : 'var(--accent-primary-ink)' }}
         />
         <span className="truncate">{headline}</span>
       </div>
@@ -82,19 +91,19 @@ export const AccountBanner: React.FC<AccountBannerProps> = ({
         <button
           type="button"
           onClick={onOpenPaywall}
-          className="tactile-btn rounded-md px-2 py-1 text-[11px] font-semibold text-white"
-          style={{ backgroundColor: 'var(--accent-source)' }}
+          className="q-button px-2.5 py-1 text-[11px]"
+          style={{ borderRadius: '10px', boxShadow: '0 2px 0 var(--accent-primary-shade)' }}
         >
-          {isEn ? 'Upgrade' : '升级 / 兑换'}
+          {isEn ? 'Upgrade' : '升级'}
         </button>
         <button
           type="button"
           onClick={onDismiss}
           aria-label={isEn ? 'Dismiss notice' : '暂时关闭提示'}
-          className="tactile-btn hover-surface inline-flex h-6 w-6 items-center justify-center rounded-md"
+          className="tactile-btn hover-surface inline-flex h-6 w-6 items-center justify-center rounded-full"
           style={{ color: 'var(--text-secondary)' }}
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-3.5 w-3.5" weight="bold" />
         </button>
       </div>
     </div>
@@ -114,13 +123,13 @@ export interface AccountSettingsCardProps {
 function resolvePlanBadge(ent: EntitlementSnapshot | null, isEn: boolean, daysLeft: number): string {
   switch (ent?.plan) {
     case 'pro_annual':
-      return isEn ? 'PRO ANNUAL' : '年度 PRO';
+      return isEn ? 'Pro Annual' : '年度 Pro';
     case 'pro_monthly':
-      return isEn ? 'PRO MONTHLY' : '月度 PRO';
+      return isEn ? 'Pro Monthly' : '月度 Pro';
     case 'trial':
-      return isEn ? `TRIAL · ${daysLeft}D LEFT` : `7天试用 · 剩 ${daysLeft} 天`;
+      return isEn ? `Trial · ${daysLeft}d left` : `7天试用 · 剩 ${daysLeft} 天`;
     default:
-      return isEn ? 'FREE' : '免费版';
+      return isEn ? 'Free' : '免费版';
   }
 }
 
@@ -133,14 +142,14 @@ const QuotaProgressRow: React.FC<{
   <div className="space-y-1">
     <div className="flex items-center justify-between text-[11px]">
       <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
-      <span className="font-mono-tabular font-medium">{valueLabel}</span>
+      <span className="font-mono-tabular font-semibold">{valueLabel}</span>
     </div>
-    <div className="h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: 'var(--border-subtle)' }}>
+    <div className="h-2 overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
       <div
         className="countdown-bar-fill h-full w-full rounded-full"
         style={{
-          transform: `scaleX(${Math.max(0.02, pct / 100)})`,
-          backgroundColor: pct >= 90 ? 'var(--semantic-close)' : normalColor,
+          transform: `scaleX(${Math.max(0.03, pct / 100)})`,
+          backgroundColor: pct >= 90 ? 'var(--accent-highlight)' : normalColor,
         }}
       />
     </div>
@@ -152,16 +161,13 @@ const OfflineAccountCard: React.FC<{
   onOpenSignIn: () => void;
   onOpenPaywall: () => void;
 }> = ({ isEn, onOpenSignIn, onOpenPaywall }) => (
-  <section
-    className="space-y-2.5 rounded-xl border p-3.5"
-    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-  >
-    <div className="space-y-0.5">
-      <div className="flex items-center gap-1.5 text-[13px] font-semibold">
-        <CloudOff className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />
+  <section className="q-card space-y-3 p-3.5">
+    <div className="space-y-1">
+      <div className="flex items-center gap-1.5 text-[13px] font-bold">
+        <CloudSlash className="h-4 w-4" weight="duotone" style={{ color: 'var(--text-secondary)' }} />
         <span>{isEn ? 'Offline Free Mode' : '未登录 · 本地离线模式'}</span>
       </div>
-      <p className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+      <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
         {isEn
           ? 'Sign in to claim your 7-day Pro trial (no card) and sync Vault & mistakes across devices.'
           : '登录即领 7 天免绑卡 Pro 试用（高清语音 + 云端评分 + 跨设备同步）'}
@@ -171,23 +177,94 @@ const OfflineAccountCard: React.FC<{
       <button
         type="button"
         onClick={onOpenSignIn}
-        className="tactile-btn inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg text-[12px] font-semibold text-white"
-        style={{ backgroundColor: 'var(--accent-source)' }}
+        className="q-button inline-flex h-10 flex-1 items-center justify-center gap-1.5 px-3 text-[12px]"
       >
-        <Sparkles className="h-3.5 w-3.5" />
+        <Sparkle className="h-4 w-4" weight="duotone" />
         <span>{isEn ? 'Sign In & Start 7-Day Trial' : '登录并开启 7 天试用'}</span>
       </button>
       <button
         type="button"
         onClick={onOpenPaywall}
-        className="tactile-btn hover-surface inline-flex h-9 items-center justify-center rounded-lg border px-3 text-[12px] font-medium"
-        style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+        className="q-button-soft inline-flex h-10 items-center justify-center px-3 text-[12px]"
       >
         {isEn ? 'Plans' : '查看方案'}
       </button>
     </div>
   </section>
 );
+
+const SignedInAccountHeader: React.FC<{
+  email: string;
+  plan: string | undefined;
+  planBadge: string;
+  lastSyncAtMs: number;
+  isEn: boolean;
+  onSignOut: () => void;
+}> = ({ email, plan, planBadge, lastSyncAtMs, isEn, onSignOut }) => (
+  <div className="flex items-start justify-between gap-2">
+    <div className="min-w-0">
+      <div className="flex items-center gap-1.5">
+        <Cloud className="h-4 w-4 shrink-0" weight="duotone" style={{ color: 'var(--accent-primary-ink)' }} />
+        <span className="truncate text-[13px] font-bold">{email}</span>
+      </div>
+      <div className="mt-1 flex items-center gap-1.5">
+        <span
+          className="font-mono-tabular rounded-full px-2 py-0.5 text-[10px] font-bold"
+          style={{
+            backgroundColor: plan === 'free' ? 'var(--bg-subtle)' : 'var(--accent-primary-soft)',
+            color: plan === 'free' ? 'var(--text-secondary)' : 'var(--accent-primary-ink)',
+          }}
+        >
+          {planBadge}
+        </span>
+        {lastSyncAtMs > 0 && (
+          <span className="font-mono-tabular text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+            {isEn ? 'Synced' : '已同步'}{' '}
+            {new Date(lastSyncAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          </span>
+        )}
+      </div>
+    </div>
+    <button
+      type="button"
+      onClick={onSignOut}
+      aria-label={isEn ? 'Sign out' : '退出登录'}
+      className="tactile-btn hover-surface inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+      style={{ color: 'var(--text-secondary)' }}
+    >
+      <SignOut className="h-4 w-4" weight="duotone" />
+    </button>
+  </div>
+);
+
+const AccountQuotaBox: React.FC<{
+  ttsCharsUsed: number;
+  ttsCharsLimit: number;
+  asrSecondsUsed: number;
+  asrSecondsLimit: number;
+  ttsPct: number;
+  asrPct: number;
+  isEn: boolean;
+}> = ({ ttsCharsUsed, ttsCharsLimit, asrSecondsUsed, asrSecondsLimit, ttsPct, asrPct, isEn }) => {
+  const asrUsedMin = Math.round((asrSecondsUsed / 60) * 10) / 10;
+  const asrLimitMin = Math.round(asrSecondsLimit / 60);
+  return (
+    <div className="space-y-2.5 rounded-2xl p-3" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+      <QuotaProgressRow
+        label={isEn ? 'Cloud TTS' : '云端发音 TTS'}
+        valueLabel={`${ttsCharsUsed.toLocaleString()} / ${ttsCharsLimit.toLocaleString()} ${isEn ? 'chars' : '字'}`}
+        pct={ttsPct}
+        normalColor="var(--accent-primary)"
+      />
+      <QuotaProgressRow
+        label={isEn ? 'Cloud ASR' : '云端跟读评分 ASR'}
+        valueLabel={`${asrUsedMin} / ${asrLimitMin} ${isEn ? 'min' : '分钟'}`}
+        pct={asrPct}
+        normalColor="var(--semantic-correct)"
+      />
+    </div>
+  );
+};
 
 export const AccountSettingsCard: React.FC<AccountSettingsCardProps> = ({
   locale,
@@ -207,87 +284,51 @@ export const AccountSettingsCard: React.FC<AccountSettingsCardProps> = ({
 
   const ent = auth.entitlement;
   const { ttsPct, asrPct } = computeQuotaRatios(ent);
-  const daysLeft = computeTrialDaysLeft(ent);
-  const planBadge = resolvePlanBadge(ent, isEn, daysLeft);
+  const planBadge = resolvePlanBadge(ent, isEn, computeTrialDaysLeft(ent));
   const isPro = Boolean(ent?.plan?.startsWith('pro'));
-  const asrUsedMin = Math.round(((ent?.asrSecondsUsed ?? 0) / 60) * 10) / 10;
-  const asrLimitMin = Math.round((ent?.asrSecondsLimit ?? 0) / 60);
+  const paywallLabel = isPro
+    ? isEn ? 'Manage / Redeem' : '续费 / 兑换码'
+    : isEn ? 'Upgrade Pro' : '升级 Pro / 兑换码';
 
   return (
-    <section
-      className="space-y-3 rounded-xl border p-3.5"
-      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <Cloud className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-source)' }} />
-            <span className="truncate text-[13px] font-semibold">{auth.profile.email}</span>
-          </div>
-          <div className="mt-1 flex items-center gap-1.5">
-            <span
-              className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-semibold"
-              style={{
-                backgroundColor: ent?.plan === 'free' ? 'var(--bg-subtle)' : 'var(--accent-source-soft)',
-                color: ent?.plan === 'free' ? 'var(--text-secondary)' : 'var(--accent-source)',
-              }}
-            >
-              {planBadge}
-            </span>
-            {auth.lastSyncAtMs > 0 && (
-              <span className="font-mono-tabular text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                {isEn ? 'Synced' : '已同步'}{' '}
-                {new Date(auth.lastSyncAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-              </span>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onSignOut}
-          aria-label={isEn ? 'Sign out' : '退出登录'}
-          className="tactile-btn hover-surface inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-          style={{ color: 'var(--text-secondary)' }}
-        >
-          <LogOut className="h-3.5 w-3.5" />
-        </button>
-      </div>
+    <section className="q-card space-y-3 p-3.5">
+      <SignedInAccountHeader
+        email={auth.profile.email}
+        plan={ent?.plan}
+        planBadge={planBadge}
+        lastSyncAtMs={auth.lastSyncAtMs}
+        isEn={isEn}
+        onSignOut={onSignOut}
+      />
 
       {ent && ent.plan !== 'free' && (
-        <div className="space-y-2 rounded-lg p-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-          <QuotaProgressRow
-            label={isEn ? 'Cloud TTS' : '云端发音 TTS'}
-            valueLabel={`${ent.ttsCharsUsed.toLocaleString()} / ${ent.ttsCharsLimit.toLocaleString()} ${isEn ? 'chars' : '字'}`}
-            pct={ttsPct}
-            normalColor="var(--accent-source)"
-          />
-          <QuotaProgressRow
-            label={isEn ? 'Cloud ASR' : '云端跟读评分 ASR'}
-            valueLabel={`${asrUsedMin} / ${asrLimitMin} ${isEn ? 'min' : '分钟'}`}
-            pct={asrPct}
-            normalColor="var(--semantic-correct)"
-          />
-        </div>
+        <AccountQuotaBox
+          ttsCharsUsed={ent.ttsCharsUsed}
+          ttsCharsLimit={ent.ttsCharsLimit}
+          asrSecondsUsed={ent.asrSecondsUsed}
+          asrSecondsLimit={ent.asrSecondsLimit}
+          ttsPct={ttsPct}
+          asrPct={asrPct}
+          isEn={isEn}
+        />
       )}
 
       <div className="flex gap-2">
         <button
           type="button"
           onClick={onOpenPaywall}
-          className="tactile-btn inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-[12px] font-semibold text-white"
-          style={{ backgroundColor: 'var(--accent-source)' }}
+          className="q-button inline-flex h-9 flex-1 items-center justify-center gap-1.5 text-[12px]"
         >
-          <Crown className="h-3.5 w-3.5" />
-          <span>{isPro ? (isEn ? 'Manage / Redeem' : '续费 / 兑换码') : isEn ? 'Upgrade Pro' : '升级 Pro / 兑换码'}</span>
+          <Crown className="h-4 w-4" weight="duotone" />
+          <span>{paywallLabel}</span>
         </button>
         <button
           type="button"
           disabled={syncing}
           onClick={onSyncNow}
-          className="tactile-btn hover-surface inline-flex h-8 items-center justify-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium disabled:opacity-50"
-          style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+          className="q-button-soft inline-flex h-9 items-center justify-center gap-1 px-3 text-[11.5px] disabled:opacity-50"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+          <ArrowsClockwise className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} weight="bold" />
           <span>{isEn ? 'Sync' : '同步'}</span>
         </button>
       </div>

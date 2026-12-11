@@ -57,11 +57,11 @@ const GoogleCloudTtsForm: React.FC<ByokFormProps> = ({
                   googleCloud: { ...settings.googleCloud, voice: v.voiceId },
                 })
               }
-              className="tactile-btn flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left"
+              className="tactile-btn flex flex-col items-start rounded-xl border px-2.5 py-1.5 text-left"
               style={{
-                backgroundColor: active ? 'var(--text-primary)' : 'var(--bg-canvas)',
-                color: active ? 'var(--bg-canvas)' : 'var(--text-primary)',
-                borderColor: active ? 'var(--text-primary)' : 'var(--border-subtle)',
+                backgroundColor: active ? 'var(--accent-primary-soft)' : 'var(--bg-canvas)',
+                color: active ? 'var(--accent-primary-ink)' : 'var(--text-primary)',
+                borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
               }}
             >
               <span className="text-[11.5px] font-semibold">{v.name}</span>
@@ -127,11 +127,11 @@ const GeminiTtsForm: React.FC<ByokFormProps> = ({
               key={v.voiceId}
               type="button"
               onClick={() => onUpdateSettings({ ...settings, gemini: { ...settings.gemini, voice: v.voiceId } })}
-              className="tactile-btn flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[11.5px]"
+              className="tactile-btn flex items-center justify-between rounded-xl border px-2.5 py-1.5 text-left text-[11.5px]"
               style={{
-                backgroundColor: active ? 'var(--text-primary)' : 'var(--bg-canvas)',
-                color: active ? 'var(--bg-canvas)' : 'var(--text-primary)',
-                borderColor: active ? 'var(--text-primary)' : 'var(--border-subtle)',
+                backgroundColor: active ? 'var(--accent-primary-soft)' : 'var(--bg-canvas)',
+                color: active ? 'var(--accent-primary-ink)' : 'var(--text-primary)',
+                borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
               }}
             >
               <span className="font-medium">{v.name}</span>
@@ -142,6 +142,73 @@ const GeminiTtsForm: React.FC<ByokFormProps> = ({
           );
         })}
       </div>
+    </div>
+  </div>
+);
+
+const SiliconFlowPresetPanel: React.FC<{
+  locale: UiLocale;
+  settings: UserSettings;
+  onUpdateSettings: (next: UserSettings) => void;
+}> = ({ locale, settings, onUpdateSettings }) => (
+  <div className="space-y-2 pt-0.5">
+    <div className="grid grid-cols-2 gap-1.5">
+      {SILICONFLOW_TTS_MODELS.map((m) => {
+        const active = settings.openaiCompat.model === m.id;
+        const currentRole = settings.openaiCompat.voice.split(':').pop() || 'charles';
+        return (
+          <button
+            key={m.id}
+            type="button"
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                openaiCompat: { ...settings.openaiCompat, model: m.id, voice: `${m.id}:${currentRole}` },
+              })
+            }
+            className="tactile-btn rounded-lg border p-2 text-left"
+            style={{
+              backgroundColor: active ? 'var(--accent-source-soft)' : 'var(--bg-canvas)',
+              borderColor: active ? 'var(--accent-source)' : 'var(--border-subtle)',
+            }}
+          >
+            <div className="font-mono-tabular text-[11.5px] font-semibold">{m.shortName}</div>
+            <div className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+              {locale === 'en' ? m.descEn : m.descZh}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+
+    <div className="flex flex-wrap gap-1.5">
+      {SILICONFLOW_VOICES.map((v) => {
+        const fullVoice = `${settings.openaiCompat.model}:${v.voiceId}`;
+        const active = settings.openaiCompat.voice === fullVoice;
+        return (
+          <button
+            key={v.voiceId}
+            type="button"
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                openaiCompat: { ...settings.openaiCompat, voice: fullVoice },
+              })
+            }
+            className="tactile-btn rounded-full border px-2.5 py-1 text-[11px]"
+            style={{
+              backgroundColor: active ? 'var(--accent-primary-soft)' : 'var(--bg-canvas)',
+              color: active ? 'var(--accent-primary-ink)' : 'var(--text-secondary)',
+              borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+            }}
+          >
+            <span className="font-mono-tabular font-medium">{v.name}</span>
+            <span className="ml-1 opacity-75">
+              {locale === 'en' ? v.roleEn.split(' ')[0] : v.roleZh}
+            </span>
+          </button>
+        );
+      })}
     </div>
   </div>
 );
@@ -253,66 +320,7 @@ const OpenAiCompatTtsForm: React.FC<ByokFormProps> = ({
       </div>
 
       {showSiliconFlowPresets && (
-        <div className="space-y-2 pt-0.5">
-          <div className="grid grid-cols-2 gap-1.5">
-            {SILICONFLOW_TTS_MODELS.map((m) => {
-              const active = settings.openaiCompat.model === m.id;
-              const currentRole = settings.openaiCompat.voice.split(':').pop() || 'charles';
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({
-                      ...settings,
-                      openaiCompat: { ...settings.openaiCompat, model: m.id, voice: `${m.id}:${currentRole}` },
-                    })
-                  }
-                  className="tactile-btn rounded-lg border p-2 text-left"
-                  style={{
-                    backgroundColor: active ? 'var(--accent-source-soft)' : 'var(--bg-canvas)',
-                    borderColor: active ? 'var(--accent-source)' : 'var(--border-subtle)',
-                  }}
-                >
-                  <div className="font-mono-tabular text-[11.5px] font-semibold">{m.shortName}</div>
-                  <div className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
-                    {locale === 'en' ? m.descEn : m.descZh}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {SILICONFLOW_VOICES.map((v) => {
-              const fullVoice = `${settings.openaiCompat.model}:${v.voiceId}`;
-              const active = settings.openaiCompat.voice === fullVoice;
-              return (
-                <button
-                  key={v.voiceId}
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({
-                      ...settings,
-                      openaiCompat: { ...settings.openaiCompat, voice: fullVoice },
-                    })
-                  }
-                  className="tactile-btn rounded-md border px-2 py-1 text-[11px]"
-                  style={{
-                    backgroundColor: active ? 'var(--text-primary)' : 'var(--bg-canvas)',
-                    color: active ? 'var(--bg-canvas)' : 'var(--text-secondary)',
-                    borderColor: active ? 'var(--text-primary)' : 'var(--border-subtle)',
-                  }}
-                >
-                  <span className="font-mono-tabular font-medium">{v.name}</span>
-                  <span className="ml-1 opacity-75">
-                    {locale === 'en' ? v.roleEn.split(' ')[0] : v.roleZh}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <SiliconFlowPresetPanel locale={locale} settings={settings} onUpdateSettings={onUpdateSettings} />
       )}
     </div>
   );

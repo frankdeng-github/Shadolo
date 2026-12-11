@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   isVideoSegmentAudio,
   type AsrPrivacyMode,
@@ -10,31 +10,7 @@ import { AudioClipPlayer } from '../../../audio/waveform';
 import { RewardSoundEngine } from '../../../audio/reward-sfx';
 import { VoiceRecorder } from '../../../audio/recorder';
 import { ShadowAsrEngine } from '../../../audio/asr';
-
-export interface AudioControl {
-  sourceProgress: number;
-  setSourceProgress: React.Dispatch<React.SetStateAction<number>>;
-  userProgress: number;
-  setUserProgress: React.Dispatch<React.SetStateAction<number>>;
-  comparingTrack: 'idle' | 'original' | 'user';
-  setComparingTrack: React.Dispatch<React.SetStateAction<'idle' | 'original' | 'user'>>;
-  asrMode: AsrPrivacyMode;
-  setAsrMode: React.Dispatch<React.SetStateAction<AsrPrivacyMode>>;
-  sourcePlayerRef: React.MutableRefObject<AudioClipPlayer>;
-  userPlayerRef: React.MutableRefObject<AudioClipPlayer>;
-  wordPreviewPlayerRef: React.MutableRefObject<AudioClipPlayer>;
-  rewardSfxRef: React.MutableRefObject<RewardSoundEngine>;
-  speechCancelRef: React.MutableRefObject<(() => void) | null>;
-  recorderRef: React.MutableRefObject<VoiceRecorder>;
-  asrRef: React.MutableRefObject<ShadowAsrEngine>;
-  ytProgressRafRef: React.MutableRefObject<number | null>;
-  syncDelayTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | null>;
-  pttCompareDelayTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | null>;
-  graduatedChimeTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | null>;
-  comparingAbortedRef: React.MutableRefObject<boolean>;
-  stopAllAudio: () => void;
-  disposeAll: () => void;
-}
+import type { AudioControl, AudioControlHookResult } from './audio-control-types';
 
 function clearTimerRef(ref: React.MutableRefObject<ReturnType<typeof setTimeout> | null>): void {
   if (ref.current !== null) {
@@ -43,19 +19,27 @@ function clearTimerRef(ref: React.MutableRefObject<ReturnType<typeof setTimeout>
   }
 }
 
-export function useAudioControl(stateRef: React.RefObject<SessionState>): AudioControl {
+function useLazyRef<T>(factory: () => T): React.MutableRefObject<T> {
+  const ref = useRef<T | null>(null);
+  if (ref.current === null) {
+    ref.current = factory();
+  }
+  return ref as React.MutableRefObject<T>;
+}
+
+export function useAudioControl(stateRef: React.RefObject<SessionState>): AudioControlHookResult {
   const [sourceProgress, setSourceProgress] = useState(0);
   const [userProgress, setUserProgress] = useState(0);
   const [comparingTrack, setComparingTrack] = useState<'idle' | 'original' | 'user'>('idle');
   const [asrMode, setAsrMode] = useState<AsrPrivacyMode>('off');
 
-  const sourcePlayerRef = useRef(new AudioClipPlayer());
-  const userPlayerRef = useRef(new AudioClipPlayer());
-  const wordPreviewPlayerRef = useRef(new AudioClipPlayer());
-  const rewardSfxRef = useRef(new RewardSoundEngine());
+  const sourcePlayerRef = useLazyRef(() => new AudioClipPlayer());
+  const userPlayerRef = useLazyRef(() => new AudioClipPlayer());
+  const wordPreviewPlayerRef = useLazyRef(() => new AudioClipPlayer());
+  const rewardSfxRef = useLazyRef(() => new RewardSoundEngine());
   const speechCancelRef = useRef<(() => void) | null>(null);
-  const recorderRef = useRef(new VoiceRecorder());
-  const asrRef = useRef(new ShadowAsrEngine());
+  const recorderRef = useLazyRef(() => new VoiceRecorder());
+  const asrRef = useLazyRef(() => new ShadowAsrEngine());
   const ytProgressRafRef = useRef<number | null>(null);
   const syncDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pttCompareDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -85,37 +69,54 @@ export function useAudioControl(stateRef: React.RefObject<SessionState>): AudioC
         .sendMessage({ type: 'SHADOLO_VIDEO_PAUSE', tabId: unit.audio.tabId } satisfies RuntimeMessage)
         .catch((err) => logIgnoredError('audio-control:video-pause', err));
     }
-  }, [stateRef]);
+  }, [asrRef, comparingAbortedRef, graduatedChimeTimerRef, pttCompareDelayTimerRef, rewardSfxRef, sourcePlayerRef, speechCancelRef, stateRef, syncDelayTimerRef, userPlayerRef, ytProgressRafRef]);
 
   const disposeAll = useCallback(() => {
     stopAllAudio();
     rewardSfxRef.current.dispose();
     recorderRef.current.releaseMic();
     asrRef.current.abort();
-  }, [stopAllAudio]);
+  }, [asrRef, recorderRef, rewardSfxRef, stopAllAudio]);
+
+  const control = useMemo<AudioControl>(
+    () => ({
+      setSourceProgress,
+      setUserProgress,
+      setComparingTrack,
+      setAsrMode,
+      sourcePlayerRef,
+      userPlayerRef,
+      wordPreviewPlayerRef,
+      rewardSfxRef,
+      speechCancelRef,
+      recorderRef,
+      asrRef,
+      ytProgressRafRef,
+      syncDelayTimerRef,
+      pttCompareDelayTimerRef,
+      graduatedChimeTimerRef,
+      comparingAbortedRef,
+      stopAllAudio,
+      disposeAll,
+    }),
+    [
+      asrRef,
+      disposeAll,
+      recorderRef,
+      rewardSfxRef,
+      sourcePlayerRef,
+      stopAllAudio,
+      userPlayerRef,
+      wordPreviewPlayerRef,
+    ],
+  );
 
   return {
     sourceProgress,
-    setSourceProgress,
     userProgress,
-    setUserProgress,
     comparingTrack,
-    setComparingTrack,
     asrMode,
-    setAsrMode,
-    sourcePlayerRef,
-    userPlayerRef,
-    wordPreviewPlayerRef,
-    rewardSfxRef,
-    speechCancelRef,
-    recorderRef,
-    asrRef,
-    ytProgressRafRef,
-    syncDelayTimerRef,
-    pttCompareDelayTimerRef,
-    graduatedChimeTimerRef,
-    comparingAbortedRef,
-    stopAllAudio,
-    disposeAll,
+    control,
+    ...control,
   };
 }

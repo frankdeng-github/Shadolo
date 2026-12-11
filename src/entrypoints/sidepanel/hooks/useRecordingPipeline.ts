@@ -9,7 +9,7 @@ import type { SessionAction, SessionState } from '../../../core/session-machine'
 import { bulkUpsertMistakeWords, getMistakeWordsByIds } from '../../../storage/db';
 import type { RecordingResult } from '../../../audio/recorder';
 import { isApiAsrConfigured, transcribeAudioViaApi } from '../../../audio/asr';
-import type { AudioControl } from './useAudioControl';
+import type { AudioControl } from './audio-control-types';
 import type { MicPermissionState } from './useMicPermission';
 import { openMicSetupPage } from './navigation';
 
@@ -21,6 +21,7 @@ interface UseRecordingPipelineOptions {
   setMicPermission: React.Dispatch<React.SetStateAction<MicPermissionState>>;
   refreshVaultAndStats: () => Promise<void>;
   scheduleCloudSyncRef: React.RefObject<() => void>;
+  onPracticeRecorded?: (score: number | null) => void;
 }
 
 function warnIfSilentRecording(rec: RecordingResult, locale: UserSettings['uiLocale']): void {
@@ -87,6 +88,7 @@ async function syncScoreMistakes(params: {
   setLastAutoCapturedWords: React.Dispatch<React.SetStateAction<string[]>>;
   refreshVaultAndStats: () => Promise<void>;
   scheduleCloudSyncRef: React.RefObject<() => void>;
+  onPracticeRecorded?: (score: number | null) => void;
 }): Promise<void> {
   const { score, unit, cfg, expectedToken, playedRewardChime } = params;
   try {
@@ -140,15 +142,221 @@ async function syncScoreMistakes(params: {
   }
 }
 
-export function useRecordingPipeline({
-  stateRef,
-  settingsRef,
-  dispatch,
-  audioControl,
-  setMicPermission,
-  refreshVaultAndStats,
-  scheduleCloudSyncRef,
-}: UseRecordingPipelineOptions) {
+function evaluateAndPlayScoreReward(params: {
+  unit: ShadowUnit | undefined;
+  spokenText: string;
+  cfg: UserSettings;
+  useApiAsr: boolean;
+  state: SessionState;
+  audioControl: AudioControl;
+}): { score: ScoreResult | null; playedRewardChime: boolean } {
+  const { unit, spokenText, cfg, useApiAsr, state, audioControl } = params;
+  const canScore = Boolean(
+    unit && cfg.enableAsrScoring && (useApiAsr || audioControl.asrRef.current.isSupported()),
+  );
+  const score = canScore && unit ? scoreShadowAttempt(unit.text, spokenText, unit.lang) : null;
+  if (!score || cfg.rewardFeedbackMode !== 'full') {
+    return { score, playedRewardChime: false };
+  }
+  const nextCombo = computeNextComboState(
+    {
+      comboStreak: state.comboStreak,
+      bestComboStreak: state.bestComboStreak,
+      lastComboUnitIndex: state.lastComboUnitIndex,
+    },
+    score.score,
+    state.currentIndex,
+  );
+  const evaluation = evaluateReward(score.score, nextCombo.comboStreak);
+  const playedRewardChime = audioControl.rewardSfxRef.current.playTier(
+    evaluation,
+    cfg.rewardSoundVolume,
+  );
+  return { score, playedRewardChime };
+}
+
+function handleRecorderStartError(
+  err: unknown,
+  setMicPermission: React.Dispatch<React.SetStateAction<MicPermissionState>>,
+  dispatch: React.Dispatch<SessionAction>,
+): void {
+  const rawMsg = err instanceof Error ? err.message : 'Microphone permission was denied.';
+  if (/permission|dismissed|denied|notallowed/i.test(rawMsg)) {
+    setMicPermission(rawMsg.toLowerCase().includes('denied') ? 'denied' : 'prompt');
+  }
+  dispatch({ type: 'SET_ERROR', message: `Microphone unavailable: ${rawMsg}` });
+}
+
+function startAsrCaptureForUnit(params: {
+  unit: ShadowUnit;
+  cfg: UserSettings;
+  useApiAsr: boolean;
+  token: number;
+  silenceAutoFinalize: boolean;
+  stateRef: React.RefObject<SessionState>;
+  audioControl: AudioControl;
+  dispatch: React.Dispatch<SessionAction>;
+  onFinalize: (token: number) => void;
+}): void {
+  const { unit, cfg, useApiAsr, token, silenceAutoFinalize, stateRef, audioControl, dispatch, onFinalize } =
+    params;
+  if (useApiAsr) {
+    audioControl.setAsrMode('api');
+    return;
+  }
+  if (!cfg.enableAsrScoring || !audioControl.asrRef.current.isSupported()) {
+    audioControl.setAsrMode('off');
+    return;
+  }
+  audioControl.asrRef.current.start({
+    lang: unit.lang,
+    silenceTimeoutMs: silenceAutoFinalize ? 2000 : undefined,
+    maxTimeoutMs: 21000,
+    onInterim: (text) => dispatch({ type: 'UPDATE_LIVE_TRANSCRIPT', token, text }),
+    onSilenceFinalize: () => {
+      if (silenceAutoFinalize && !stateRef.current.pttActive) {
+        onFinalize(token);
+      }
+    },
+  });
+  audioControl.setAsrMode(audioControl.asrRef.current.getPrivacyMode());
+}
+
+async function executeFinalizeRecording(params: {
+  expectedToken: number;
+  opts: UseRecordingPipelineOptions;
+  setMicLevel: React.Dispatch<React.SetStateAction<number>>;
+  setLatestRecording: React.Dispatch<React.SetStateAction<RecordingResult | null>>;
+  setLastAutoCapturedWords: React.Dispatch<React.SetStateAction<string[]>>;
+}): Promise<{ playedRewardChime: boolean }> {
+  const { expectedToken, opts, setMicLevel, setLatestRecording, setLastAutoCapturedWords } = params;
+  const { stateRef, settingsRef, dispatch, audioControl, refreshVaultAndStats, scheduleCloudSyncRef } = opts;
+  const unit = stateRef.current.units[stateRef.current.currentIndex];
+  const cfg = settingsRef.current;
+  const useApiAsr = cfg.enableAsrScoring && isApiAsrConfigured(cfg);
+
+  const [rec, browserTranscript] = await Promise.all([
+    audioControl.recorderRef.current.stop(),
+    useApiAsr ? Promise.resolve('') : audioControl.asrRef.current.stopAndReadTranscript(),
+  ]);
+  setMicLevel(0);
+  if (expectedToken !== stateRef.current.attemptToken) return { playedRewardChime: false };
+
+  if (rec) {
+    setLatestRecording(rec);
+    warnIfSilentRecording(rec, cfg.uiLocale);
+  }
+
+  const spokenText = await resolveSpokenTranscript(
+    rec,
+    browserTranscript,
+    unit,
+    cfg,
+    useApiAsr,
+    expectedToken,
+    dispatch,
+  );
+  if (expectedToken !== stateRef.current.attemptToken) return { playedRewardChime: false };
+
+  const { score, playedRewardChime } = evaluateAndPlayScoreReward({
+    unit,
+    spokenText,
+    cfg,
+    useApiAsr,
+    state: stateRef.current,
+    audioControl,
+  });
+  dispatch({ type: 'FINISH_RECORDING', token: expectedToken, score });
+  opts.onPracticeRecorded?.(score?.score ?? null);
+
+  if (!score || !unit) {
+    setLastAutoCapturedWords([]);
+    return { playedRewardChime };
+  }
+  await syncScoreMistakes({
+    score,
+    unit,
+    cfg,
+    expectedToken,
+    playedRewardChime,
+    stateRef,
+    settingsRef,
+    audioControl,
+    setLastAutoCapturedWords,
+    refreshVaultAndStats,
+    scheduleCloudSyncRef,
+  });
+  return { playedRewardChime };
+}
+
+async function executeBeginRecording(params: {
+  token: number;
+  silenceAutoFinalize: boolean;
+  opts: UseRecordingPipelineOptions;
+  setMicLevel: React.Dispatch<React.SetStateAction<number>>;
+  setRecordingElapsedMs: React.Dispatch<React.SetStateAction<number>>;
+  setLatestRecording: React.Dispatch<React.SetStateAction<RecordingResult | null>>;
+  setLastAutoCapturedWords: React.Dispatch<React.SetStateAction<string[]>>;
+  onFinalize: (token: number) => void;
+}): Promise<void> {
+  const {
+    token,
+    silenceAutoFinalize,
+    opts,
+    setMicLevel,
+    setRecordingElapsedMs,
+    setLatestRecording,
+    setLastAutoCapturedWords,
+    onFinalize,
+  } = params;
+  const { stateRef, settingsRef, dispatch, audioControl, setMicPermission } = opts;
+  const unit = stateRef.current.units[stateRef.current.currentIndex];
+  if (!unit) return;
+
+  const cfg = settingsRef.current;
+  const useApiAsr = cfg.enableAsrScoring && isApiAsrConfigured(cfg);
+  setRecordingElapsedMs(0);
+  setLatestRecording(null);
+  setLastAutoCapturedWords([]);
+
+  try {
+    await audioControl.recorderRef.current.start({
+      deviceId: cfg.selectedMicDeviceId || undefined,
+      maxDurationMs: 22000,
+      silenceTimeoutMs: useApiAsr && silenceAutoFinalize ? 1600 : undefined,
+      onLevel: (level, elapsedMs) => {
+        setMicLevel(level);
+        setRecordingElapsedMs(elapsedMs);
+      },
+      onSilenceFinalize: () => {
+        if (useApiAsr && silenceAutoFinalize && !stateRef.current.pttActive) onFinalize(token);
+      },
+      onMaxDuration: () => onFinalize(token),
+    });
+    setMicPermission('granted');
+  } catch (err) {
+    handleRecorderStartError(err, setMicPermission, dispatch);
+    return;
+  }
+
+  startAsrCaptureForUnit({
+    unit,
+    cfg,
+    useApiAsr,
+    token,
+    silenceAutoFinalize,
+    stateRef,
+    audioControl,
+    dispatch,
+    onFinalize,
+  });
+}
+
+export function useRecordingPipeline(opts: UseRecordingPipelineOptions) {
+  const { stateRef, dispatch, audioControl } = opts;
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+
   const [micLevel, setMicLevel] = useState(0);
   const [recordingElapsedMs, setRecordingElapsedMs] = useState(0);
   const [latestRecording, setLatestRecording] = useState<RecordingResult | null>(null);
@@ -157,145 +365,30 @@ export function useRecordingPipeline({
   latestRecordingRef.current = latestRecording;
 
   const finalizeRecording = useCallback(
-    async (expectedToken: number): Promise<{ playedRewardChime: boolean }> => {
-      const unit = stateRef.current.units[stateRef.current.currentIndex];
-      const cfg = settingsRef.current;
-      const useApiAsr = cfg.enableAsrScoring && isApiAsrConfigured(cfg);
-
-      const [rec, browserTranscript] = await Promise.all([
-        audioControl.recorderRef.current.stop(),
-        useApiAsr ? Promise.resolve('') : audioControl.asrRef.current.stopAndReadTranscript(),
-      ]);
-      setMicLevel(0);
-
-      if (expectedToken !== stateRef.current.attemptToken) {
-        return { playedRewardChime: false };
-      }
-      if (rec) {
-        setLatestRecording(rec);
-        warnIfSilentRecording(rec, cfg.uiLocale);
-      }
-
-      const spokenText = await resolveSpokenTranscript(
-        rec,
-        browserTranscript,
-        unit,
-        cfg,
-        useApiAsr,
+    (expectedToken: number) =>
+      executeFinalizeRecording({
         expectedToken,
-        dispatch,
-      );
-      if (expectedToken !== stateRef.current.attemptToken) {
-        return { playedRewardChime: false };
-      }
-
-      const canScore = Boolean(
-        unit && cfg.enableAsrScoring && (useApiAsr || audioControl.asrRef.current.isSupported()),
-      );
-      const score = canScore && unit ? scoreShadowAttempt(unit.text, spokenText, unit.lang) : null;
-      const nextCombo = computeNextComboState(
-        {
-          comboStreak: stateRef.current.comboStreak,
-          bestComboStreak: stateRef.current.bestComboStreak,
-          lastComboUnitIndex: stateRef.current.lastComboUnitIndex,
-        },
-        score?.score ?? null,
-        stateRef.current.currentIndex,
-      );
-
-      dispatch({ type: 'FINISH_RECORDING', token: expectedToken, score });
-
-      let playedRewardChime = false;
-      if (score && cfg.rewardFeedbackMode === 'full') {
-        const evaluation = evaluateReward(score.score, nextCombo.comboStreak);
-        playedRewardChime = audioControl.rewardSfxRef.current.playTier(
-          evaluation,
-          cfg.rewardSoundVolume,
-        );
-      }
-
-      if (score && unit) {
-        await syncScoreMistakes({
-          score,
-          unit,
-          cfg,
-          expectedToken,
-          playedRewardChime,
-          stateRef,
-          settingsRef,
-          audioControl,
-          setLastAutoCapturedWords,
-          refreshVaultAndStats,
-          scheduleCloudSyncRef,
-        });
-      } else {
-        setLastAutoCapturedWords([]);
-      }
-
-      return { playedRewardChime };
-    },
-    [audioControl, dispatch, refreshVaultAndStats, scheduleCloudSyncRef, settingsRef, stateRef],
+        opts: optsRef.current,
+        setMicLevel,
+        setLatestRecording,
+        setLastAutoCapturedWords,
+      }),
+    [],
   );
 
   const beginRecording = useCallback(
-    async (token: number, options: { ptt?: boolean; silenceAutoFinalize?: boolean } = {}) => {
-      const unit = stateRef.current.units[stateRef.current.currentIndex];
-      if (!unit) return;
-
-      const cfg = settingsRef.current;
-      const useApiAsr = cfg.enableAsrScoring && isApiAsrConfigured(cfg);
-      setRecordingElapsedMs(0);
-      setLatestRecording(null);
-      setLastAutoCapturedWords([]);
-
-      try {
-        await audioControl.recorderRef.current.start({
-          deviceId: cfg.selectedMicDeviceId || undefined,
-          maxDurationMs: 22000,
-          silenceTimeoutMs: useApiAsr && options.silenceAutoFinalize ? 1600 : undefined,
-          onLevel: (level, elapsedMs) => {
-            setMicLevel(level);
-            setRecordingElapsedMs(elapsedMs);
-          },
-          onSilenceFinalize: () => {
-            if (useApiAsr && options.silenceAutoFinalize && !stateRef.current.pttActive) {
-              void finalizeRecording(token);
-            }
-          },
-          onMaxDuration: () => void finalizeRecording(token),
-        });
-        setMicPermission('granted');
-      } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : 'Microphone permission was denied.';
-        if (/permission|dismissed|denied|notallowed/i.test(rawMsg)) {
-          setMicPermission(rawMsg.toLowerCase().includes('denied') ? 'denied' : 'prompt');
-        }
-        dispatch({ type: 'SET_ERROR', message: `Microphone unavailable: ${rawMsg}` });
-        return;
-      }
-
-      if (useApiAsr) {
-        audioControl.setAsrMode('api');
-        return;
-      }
-      if (cfg.enableAsrScoring && audioControl.asrRef.current.isSupported()) {
-        audioControl.asrRef.current.start({
-          lang: unit.lang,
-          silenceTimeoutMs: options.silenceAutoFinalize ? 2000 : undefined,
-          maxTimeoutMs: 21000,
-          onInterim: (text) => dispatch({ type: 'UPDATE_LIVE_TRANSCRIPT', token, text }),
-          onSilenceFinalize: () => {
-            if (options.silenceAutoFinalize && !stateRef.current.pttActive) {
-              void finalizeRecording(token);
-            }
-          },
-        });
-        audioControl.setAsrMode(audioControl.asrRef.current.getPrivacyMode());
-        return;
-      }
-      audioControl.setAsrMode('off');
-    },
-    [audioControl, dispatch, finalizeRecording, setMicPermission, settingsRef, stateRef],
+    (token: number, options: { ptt?: boolean; silenceAutoFinalize?: boolean } = {}) =>
+      executeBeginRecording({
+        token,
+        silenceAutoFinalize: Boolean(options.silenceAutoFinalize),
+        opts: optsRef.current,
+        setMicLevel,
+        setRecordingElapsedMs,
+        setLatestRecording,
+        setLastAutoCapturedWords,
+        onFinalize: (tok) => void finalizeRecording(tok),
+      }),
+    [finalizeRecording],
   );
 
   const handleToggleRecord = useCallback(() => {

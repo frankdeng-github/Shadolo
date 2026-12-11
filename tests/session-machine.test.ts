@@ -207,4 +207,31 @@ describe('Unified Shadowing Session State Machine', () => {
     expect(state.bestComboStreak).toBe(0);
     expect(state.lastComboUnitIndex).toBeNull();
   });
+
+  it('exits an active session via CLEAR_SESSION while preserving practice preferences', () => {
+    let state = createInitialSessionState({
+      mode: 'sync-shadow',
+      loopTarget: 2,
+      blindMasked: true,
+      autoAdvance: false,
+    });
+    state = sessionReducer(state, {
+      type: 'LOAD_SESSION',
+      sessionId: 's1',
+      units: makeUnits(),
+    });
+    state = sessionReducer(state, { type: 'PLAY_SOURCE', index: 1 });
+    const prevToken = state.attemptToken;
+
+    state = sessionReducer(state, { type: 'CLEAR_SESSION' });
+    expect(state.sessionId).toBeNull();
+    expect(state.units).toEqual([]);
+    expect(state.currentIndex).toBe(0);
+    expect(state.phase).toBe('idle');
+    expect(state.attemptToken).toBe(prevToken + 1);
+    expect(state.mode).toBe('sync-shadow');
+    expect(state.loopTarget).toBe(2);
+    expect(state.blindMasked).toBe(true);
+    expect(state.autoAdvance).toBe(false);
+  });
 });

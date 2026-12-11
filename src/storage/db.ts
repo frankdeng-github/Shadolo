@@ -6,6 +6,7 @@ import type {
   SessionProgressRecord,
   SyncEntityType,
   SyncTombstoneEntry,
+  TranslationEntry,
   TtsProviderId,
 } from '../core/types';
 import { normalizeSessionUrl } from '../core/session-resume';
@@ -48,6 +49,7 @@ export class ShadoloDatabase extends Dexie {
   recordings!: Table<RecordingEntry, string>;
   mistakeWords!: Table<MistakeWordEntry, string>;
   syncTombstones!: Table<SyncTombstoneEntry, string>;
+  translationCache!: Table<TranslationEntry, string>;
 
   constructor(name = 'shadolo_studio_db') {
     super(name);
@@ -71,6 +73,15 @@ export class ShadoloDatabase extends Dexie {
       recordings: 'id, createdAt',
       mistakeWords: 'id, status, lang, nextReviewAt, missCount, updatedAt',
       syncTombstones: 'key, entityType, deletedAtMs',
+    });
+    this.version(4).stores({
+      ttsCache: 'cacheKey, provider, lastAccessedAt, createdAt',
+      sessions: 'sessionId, sourceUrl, updatedAt',
+      savedCards: 'id, lang, sourceKind, updatedAt',
+      recordings: 'id, createdAt',
+      mistakeWords: 'id, status, lang, nextReviewAt, missCount, updatedAt',
+      syncTombstones: 'key, entityType, deletedAtMs',
+      translationCache: 'cacheKey, kind, updatedAt',
     });
   }
 }
@@ -213,7 +224,7 @@ export async function deleteSessionProgress(
   await database.sessions.delete(sessionId);
 }
 
-export async function recordSyncTombstone(
+async function recordSyncTombstone(
   entityType: SyncEntityType,
   entityId: string,
   deletedAtMs = Date.now(),
@@ -227,7 +238,7 @@ export async function recordSyncTombstone(
   });
 }
 
-export async function clearSyncTombstone(
+async function clearSyncTombstone(
   entityType: SyncEntityType,
   entityId: string,
   database: ShadoloDatabase = db,
@@ -336,6 +347,34 @@ export async function deleteMistakeWord(
   if (options.recordTombstone !== false) {
     await recordSyncTombstone('mistake_word', id, options.deletedAtMs ?? Date.now(), database);
   }
+}
+
+export async function getCachedTranslation(
+  cacheKey: string,
+  database: ShadoloDatabase = db,
+): Promise<TranslationEntry | undefined> {
+  return database.translationCache.get(cacheKey);
+}
+
+export async function getCachedTranslationsByKeys(
+  cacheKeys: string[],
+  database: ShadoloDatabase = db,
+): Promise<Map<string, TranslationEntry>> {
+  const uniqueKeys = Array.from(new Set(cacheKeys.filter(Boolean)));
+  if (uniqueKeys.length === 0) return new Map();
+  const rows = await database.translationCache.bulkGet(uniqueKeys);
+  const map = new Map<string, TranslationEntry>();
+  for (const row of rows) {
+    if (row) map.set(row.cacheKey, row);
+  }
+  return map;
+}
+
+export async function putCachedTranslation(
+  entry: TranslationEntry,
+  database: ShadoloDatabase = db,
+): Promise<void> {
+  await database.translationCache.put(entry);
 }
 
 export async function getStorageStats(

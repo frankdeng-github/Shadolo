@@ -2,6 +2,7 @@ import type {
   MistakeCaptureMode,
   MistakeWordEntry,
   ScoreResult,
+  TranslationEntry,
 } from './types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -236,19 +237,40 @@ export function sortMistakeWordsForReview(
   });
 }
 
-export function formatMistakesAsTsv(entries: MistakeWordEntry[]): string {
+export function formatMistakesAsTsv(
+  entries: MistakeWordEntry[],
+  translationsByKey?: Map<string, TranslationEntry>,
+): string {
   const sanitize = (s: string) => s.replace(/[\t\r\n]+/g, ' ').trim();
-  const lines = ['Word\tContext Sentence\tCommon Misread\tMiss Count\tSource'];
+  const includeTranslation = Boolean(translationsByKey && translationsByKey.size > 0);
+  const header = includeTranslation
+    ? 'Word\tTranslation\tContext Sentence\tCommon Misread\tMiss Count\tSource'
+    : 'Word\tContext Sentence\tCommon Misread\tMiss Count\tSource';
+  const lines = [header];
   for (const e of entries) {
-    lines.push(
-      [
-        sanitize(e.word),
-        sanitize(e.contextSentence),
-        sanitize(e.lastSpoken || ''),
-        String(e.missCount),
-        sanitize(e.sourceTitle),
-      ].join('\t'),
-    );
+    const trans = includeTranslation
+      ? translationsByKey?.get(e.id)
+      : undefined;
+    const transText = trans
+      ? [trans.phonetic, trans.translation].filter(Boolean).join(' ')
+      : '';
+    const cols = includeTranslation
+      ? [
+          sanitize(e.word),
+          sanitize(transText),
+          sanitize(e.contextSentence),
+          sanitize(e.lastSpoken || ''),
+          String(e.missCount),
+          sanitize(e.sourceTitle),
+        ]
+      : [
+          sanitize(e.word),
+          sanitize(e.contextSentence),
+          sanitize(e.lastSpoken || ''),
+          String(e.missCount),
+          sanitize(e.sourceTitle),
+        ];
+    lines.push(cols.join('\t'));
   }
   return lines.join('\n');
 }

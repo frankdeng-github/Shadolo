@@ -40,7 +40,7 @@ const BROAD_SELECTORS = new Set<string>([
   'ytd-watch-flexy #panels',
 ]);
 
-export function parseYoutubeTimestampMs(ts: string): number {
+function parseYoutubeTimestampMs(ts: string): number {
   const parts = ts.replace(/\s+/g, '').split(':').map(Number);
   if (parts.length === 3) {
     return ((parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0)) * 1000;
@@ -261,7 +261,7 @@ function resolveSegmentFromHit(
 
   let tsWrap: Element = hit.el;
   let p = getParentElementAcrossShadow(hit.el);
-  while (p && p !== row && getCombinedText(p).trim().length <= 32) {
+  while (p && p !== row && cleanRowText(getCombinedText(p)) === '') {
     tsWrap = p;
     p = getParentElementAcrossShadow(p);
   }
@@ -272,7 +272,7 @@ function resolveSegmentFromHit(
   return { text, startMs: parseYoutubeTimestampMs(hit.tsText), durationMs: 0 };
 }
 
-export function scrapeTranscriptFromContainer(
+function scrapeTranscriptFromContainer(
   container: Element,
   options?: { excludeNonTranscriptAreas?: boolean; requireMonotonic?: boolean },
 ): TimedSegment[] {
