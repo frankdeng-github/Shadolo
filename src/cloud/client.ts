@@ -81,7 +81,7 @@ function getCloudApiBaseUrl(): string {
     typeof import.meta.env?.VITE_SHADOLO_API_BASE === 'string'
       ? import.meta.env.VITE_SHADOLO_API_BASE.trim()
       : '';
-  return (configured || 'https://api.shadolo.com').replace(/\/+$/, '');
+  return (configured || 'https://shadolo-api.shadolo-studio.workers.dev').replace(/\/+$/, '');
 }
 
 export interface CloudClientDeps {
