@@ -329,6 +329,7 @@ const StudioWorkspaceShell: React.FC<{ ctrl: StudioController; currentUnit: Shad
       <AccountBanner
         locale={settings.uiLocale}
         auth={cloud.authState}
+        runtimeConfig={cloud.runtimeConfig}
         dismissed={ctrl.bannerDismissed}
         onDismiss={() => ctrl.setBannerDismissed(true)}
         onOpenPaywall={ctrl.openPaywall}
@@ -416,7 +417,7 @@ export const App: React.FC = () => {
             }}
           />
         <PaywallDialog
-          open={ctrl.paywallOpen}
+          open={ctrl.paywallOpen && cloud.runtimeConfig.billingEnabled}
           onOpenChange={ctrl.setPaywallOpen}
           locale={settings.uiLocale}
           auth={cloud.authState}
@@ -455,6 +456,7 @@ export const App: React.FC = () => {
             settings={settings}
             micPermission={ctrl.micPermission}
             initialStep={ctrl.onboardingOverlayStep ?? 1}
+            runtimeConfig={cloud.runtimeConfig}
             onUpdateSettings={ctrl.updateSettingsPersisted}
             onOpenMicSetup={openMicSetupPage}
             onSignedIn={(nextAuth) => {
@@ -470,6 +472,7 @@ export const App: React.FC = () => {
             storageStats={vault.storageStats}
             asrLocalReady={ctrl.audio.asrMode === 'local'}
             auth={cloud.authState}
+            runtimeConfig={cloud.runtimeConfig}
             syncing={cloud.syncing}
             onOpenSignIn={() => {
               ctrl.setSettingsOpen(false);

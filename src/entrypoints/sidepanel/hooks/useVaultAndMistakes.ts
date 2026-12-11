@@ -316,7 +316,7 @@ export function useVaultAndMistakes({
   const handleDeleteSavedCard = useCallback(async (id: string) => { await deleteSavedCard(id); await refreshAndSync(); toast('Removed from Vault'); }, [refreshAndSync]);
   const handleSetMistakeStatus = useCallback(async (id: string, status: MistakeStatus) => { await setMistakeWordStatus(id, status); await refreshAndSync(); }, [refreshAndSync]);
   const handleDeleteMistake = useCallback(async (id: string) => { await deleteMistakeWord(id); await refreshAndSync(); }, [refreshAndSync]);
-  const handleDeleteRecentSession = useCallback(async (id: string) => { await deleteSessionProgress(id); await refreshRecentSessionsOnly(); }, [refreshRecentSessionsOnly]);
+  const handleDeleteRecentSession = useCallback(async (id: string) => { await deleteSessionProgress(id); await refreshRecentSessionsOnly(); scheduleCloudSyncRef.current(); }, [refreshRecentSessionsOnly, scheduleCloudSyncRef]);
   const handleClearTtsCache = useCallback(async () => { await clearTtsCache(); await refreshVaultAndStats(); toast.success(getClearedCacheToast(settingsRef.current.uiLocale)); }, [refreshVaultAndStats, settingsRef]);
 
   return {

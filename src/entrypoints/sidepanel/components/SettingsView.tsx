@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner';
 import type {
   CloudAuthState,
+  CloudRuntimeConfig,
   ThemePreference,
   UiLocale,
   UiPalette,
@@ -35,6 +36,7 @@ interface SettingsViewProps {
   asrLocalReady: boolean;
   micPermission: 'checking' | 'granted' | 'prompt' | 'denied';
   auth: CloudAuthState;
+  runtimeConfig?: CloudRuntimeConfig;
   syncing: boolean;
   onOpenSignIn: () => void;
   onOpenPaywall: () => void;
@@ -365,6 +367,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   asrLocalReady,
   micPermission,
   auth,
+  runtimeConfig,
   syncing,
   onOpenSignIn,
   onOpenPaywall,
@@ -423,11 +426,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <section className="space-y-2">
           <SectionHeading icon={<Cloud className="h-4 w-4" weight="duotone" style={{ color: 'var(--accent-primary-ink)' }} />}>
-            {locale === 'en' ? 'Account & Cloud Quota' : '账号、试用额度与云同步'}
+            {runtimeConfig?.billingEnabled
+              ? locale === 'en'
+                ? 'Account & Cloud Quota'
+                : '账号、试用额度与云同步'
+              : locale === 'en'
+                ? 'Account & Free Cloud Quota'
+                : '账号、免费云端额度与云同步'}
           </SectionHeading>
           <AccountSettingsCard
             locale={locale}
             auth={auth}
+            runtimeConfig={runtimeConfig}
             syncing={syncing}
             onOpenSignIn={onOpenSignIn}
             onOpenPaywall={onOpenPaywall}

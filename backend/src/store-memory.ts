@@ -1,10 +1,18 @@
 import type {
+  AdminOverviewStats,
+  AdminUserSummary,
+  AdminUserUpdatePatch,
+  AppRuntimeConfig,
+  CloudPlan,
   DailyUsageRecordParams,
   DataStore,
   EntitlementRecord,
+  FreeModeQuotaPolicy,
   OtpChallengeRecord,
   QuotaCheckResult,
+  RedeemCodeRecord,
   RedeemResult,
+  RuntimeConfigStoreResult,
   SyncRecord,
   UserProfileRecord,
 } from './types';
@@ -16,6 +24,8 @@ interface RedeemCodeSeed {
   maxUses: number;
   usedCount: number;
   expiresAt: string | null;
+  note?: string;
+  createdAt?: string;
 }
 
 function createFreeEntitlement(userId: string, nowIso: string): EntitlementRecord {
@@ -56,6 +66,7 @@ export class InMemoryDataStore implements DataStore {
   private redemptions = new Set<string>();
   private syncRecords = new Map<string, Map<string, SyncRecord>>();
   private rewardsLedgers = new Map<string, Record<string, unknown>>();
+  private runtimeConfig: AppRuntimeConfig | null = null;
   public dailyUsage: Array<{
     day: string;
     userId: string;
@@ -68,7 +79,13 @@ export class InMemoryDataStore implements DataStore {
 
   seedRedeemCode(seed: Omit<RedeemCodeSeed, 'usedCount'> & { usedCount?: number }): void {
     const code = seed.code.trim().toUpperCase();
-    this.redeemCodes.set(code, { ...seed, code, usedCount: seed.usedCount ?? 0 });
+    this.redeemCodes.set(code, {
+      ...seed,
+      code,
+      usedCount: seed.usedCount ?? 0,
+      note: seed.note ?? '',
+      createdAt: seed.createdAt ?? new Date().toISOString(),
+    });
   }
 
   /** Test helper to simulate clock / expiration changes */
@@ -157,6 +174,8 @@ export class InMemoryDataStore implements DataStore {
       installFingerprint,
       onboardingCompleted: false,
       preferredSource: 'youtube',
+      isDisabled: false,
+      adminNote: '',
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -203,12 +222,46 @@ export class InMemoryDataStore implements DataStore {
     userId: string,
     ttsChars: number,
     asrSeconds: number,
+    freeModePolicy?: FreeModeQuotaPolicy | null,
   ): Promise<QuotaCheckResult> {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const ent = this.entitlements.get(userId);
     if (!ent) {
       return { allowed: false, reason: 'NOT_FOUND', entitlement: createFreeEntitlement(userId, nowIso) };
+    }
+
+    if (freeModePolicy) {
+      if (Date.parse(ent.quotaPeriodStart) + 30 * 24 * 3600 * 1000 <= nowMs) {
+        ent.ttsCharsUsed = 0;
+        ent.asrSecondsUsed = 0;
+        ent.quotaPeriodStart = nowIso;
+      }
+      const effectiveTtsLimit = Math.max(ent.ttsCharsLimit, freeModePolicy.ttsCharsLimit);
+      const effectiveAsrLimit = Math.max(ent.asrSecondsLimit, freeModePolicy.asrSecondsLimit);
+      const view: EntitlementRecord = {
+        ...ent,
+        ttsCharsLimit: effectiveTtsLimit,
+        asrSecondsLimit: effectiveAsrLimit,
+      };
+      if (ttsChars > 0 && ent.ttsCharsUsed + ttsChars > effectiveTtsLimit) {
+        return { allowed: false, reason: 'QUOTA_EXCEEDED_TTS', entitlement: view };
+      }
+      if (asrSeconds > 0 && ent.asrSecondsUsed + asrSeconds > effectiveAsrLimit) {
+        return { allowed: false, reason: 'QUOTA_EXCEEDED_ASR', entitlement: view };
+      }
+      ent.ttsCharsUsed += Math.max(0, ttsChars);
+      ent.asrSecondsUsed += Math.max(0, asrSeconds);
+      ent.updatedAt = nowIso;
+      return {
+        allowed: true,
+        reason: 'OK',
+        entitlement: {
+          ...ent,
+          ttsCharsLimit: effectiveTtsLimit,
+          asrSecondsLimit: effectiveAsrLimit,
+        },
+      };
     }
 
     const expiryReason = this.checkAndApplyPlanExpiration(ent, nowMs, nowIso);
@@ -417,5 +470,199 @@ export class InMemoryDataStore implements DataStore {
     }
     ent.updatedAt = nowIso;
     return { ...ent };
+  }
+
+  async getRuntimeConfig(defaults: AppRuntimeConfig): Promise<RuntimeConfigStoreResult> {
+    if (!this.runtimeConfig) {
+      this.runtimeConfig = { ...defaults };
+    }
+    return { config: { ...this.runtimeConfig }, persistedInDb: true };
+  }
+
+  async updateRuntimeConfig(
+    patch: Partial<Omit<AppRuntimeConfig, 'updatedAt'>>,
+    defaults: AppRuntimeConfig,
+  ): Promise<RuntimeConfigStoreResult> {
+    const current = this.runtimeConfig ?? { ...defaults };
+    this.runtimeConfig = {
+      ...current,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    return { config: { ...this.runtimeConfig }, persistedInDb: true };
+  }
+
+  async listAdminUsers(options?: {
+    query?: string;
+    plan?: CloudPlan | 'all';
+    status?: 'all' | 'active' | 'disabled';
+    limit?: number;
+  }): Promise<AdminUserSummary[]> {
+    const today = new Date().toISOString().slice(0, 10);
+    const q = options?.query?.trim().toLowerCase() ?? '';
+    const planFilter = options?.plan ?? 'all';
+    const statusFilter = options?.status ?? 'all';
+    const limit = Math.max(1, Math.min(500, options?.limit ?? 100));
+
+    const out: AdminUserSummary[] = [];
+    for (const profile of this.usersById.values()) {
+      const entitlement = this.entitlements.get(profile.userId);
+      if (!entitlement) continue;
+      const disabled = Boolean(profile.isDisabled);
+      if (statusFilter === 'active' && disabled) continue;
+      if (statusFilter === 'disabled' && !disabled) continue;
+      if (planFilter !== 'all' && entitlement.plan !== planFilter) continue;
+      if (
+        q &&
+        !profile.email.toLowerCase().includes(q) &&
+        !(profile.adminNote || '').toLowerCase().includes(q) &&
+        !profile.userId.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      const usage = this.dailyUsage.find((u) => u.day === today && u.userId === profile.userId);
+      out.push({
+        profile: { ...profile },
+        entitlement: { ...entitlement },
+        todayTtsChars: usage?.ttsChars ?? 0,
+        todayTtsCacheHits: usage?.ttsCacheHits ?? 0,
+        todayAsrSeconds: usage?.asrSeconds ?? 0,
+      });
+    }
+    out.sort((a, b) => Date.parse(b.profile.createdAt) - Date.parse(a.profile.createdAt));
+    return out.slice(0, limit);
+  }
+
+  async adminUpdateUser(
+    userId: string,
+    patch: AdminUserUpdatePatch,
+  ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord } | null> {
+    const profile = this.usersById.get(userId);
+    const ent = this.entitlements.get(userId);
+    if (!profile || !ent) return null;
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (patch.isDisabled !== undefined) profile.isDisabled = patch.isDisabled;
+    if (patch.adminNote !== undefined) profile.adminNote = patch.adminNote;
+    profile.updatedAt = nowIso;
+    this.usersByEmail.set(profile.email, profile);
+
+    if (patch.plan !== undefined) {
+      ent.plan = patch.plan;
+      if (patch.plan === 'free') {
+        ent.ttsCharsLimit = patch.ttsCharsLimit ?? 0;
+        ent.asrSecondsLimit = patch.asrSecondsLimit ?? 0;
+      } else if (patch.plan === 'trial') {
+        if (!ent.trialEndsAt || Date.parse(ent.trialEndsAt) <= nowMs) {
+          ent.trialEndsAt = new Date(nowMs + 7 * 24 * 3600 * 1000).toISOString();
+        }
+        ent.ttsCharsLimit = patch.ttsCharsLimit ?? Math.max(ent.ttsCharsLimit, 20_000);
+        ent.asrSecondsLimit = patch.asrSecondsLimit ?? Math.max(ent.asrSecondsLimit, 3_600);
+      } else {
+        if (!ent.proExpiresAt || Date.parse(ent.proExpiresAt) <= nowMs) {
+          const days = patch.plan === 'pro_annual' ? 365 : 30;
+          ent.proExpiresAt = new Date(nowMs + days * 24 * 3600 * 1000).toISOString();
+        }
+        ent.ttsCharsLimit = patch.ttsCharsLimit ?? Math.max(ent.ttsCharsLimit, 200_000);
+        ent.asrSecondsLimit = patch.asrSecondsLimit ?? Math.max(ent.asrSecondsLimit, 36_000);
+      }
+    }
+
+    if (patch.grantDays && patch.grantDays > 0) {
+      const baseMs = Math.max(
+        nowMs,
+        ent.proExpiresAt ? Date.parse(ent.proExpiresAt) : 0,
+        ent.trialEndsAt ? Date.parse(ent.trialEndsAt) : 0,
+      );
+      if (ent.plan === 'free' || ent.plan === 'trial') {
+        ent.plan = 'pro_monthly';
+      }
+      ent.proExpiresAt = new Date(baseMs + patch.grantDays * 24 * 3600 * 1000).toISOString();
+      ent.ttsCharsLimit = Math.max(ent.ttsCharsLimit, 200_000);
+      ent.asrSecondsLimit = Math.max(ent.asrSecondsLimit, 36_000);
+    }
+
+    if (patch.proExpiresAt !== undefined) ent.proExpiresAt = patch.proExpiresAt;
+    if (patch.trialEndsAt !== undefined) ent.trialEndsAt = patch.trialEndsAt;
+    if (patch.ttsCharsLimit !== undefined) ent.ttsCharsLimit = Math.max(0, Math.floor(patch.ttsCharsLimit));
+    if (patch.asrSecondsLimit !== undefined) ent.asrSecondsLimit = Math.max(0, Math.floor(patch.asrSecondsLimit));
+    if (patch.resetUsage) {
+      ent.ttsCharsUsed = 0;
+      ent.asrSecondsUsed = 0;
+      ent.quotaPeriodStart = nowIso;
+    }
+    ent.updatedAt = nowIso;
+
+    return { profile: { ...profile }, entitlement: { ...ent } };
+  }
+
+  async getAdminOverviewStats(): Promise<AdminOverviewStats> {
+    const today = new Date().toISOString().slice(0, 10);
+    const planCounts: Record<CloudPlan, number> = {
+      free: 0,
+      trial: 0,
+      pro_monthly: 0,
+      pro_annual: 0,
+    };
+    let disabledUsers = 0;
+    for (const profile of this.usersById.values()) {
+      if (profile.isDisabled) disabledUsers += 1;
+      const ent = this.entitlements.get(profile.userId);
+      if (ent) planCounts[ent.plan] = (planCounts[ent.plan] ?? 0) + 1;
+    }
+    const todayRows = this.dailyUsage.filter((u) => u.day === today);
+    return {
+      totalUsers: this.usersById.size,
+      disabledUsers,
+      planCounts,
+      todayActiveUsers: todayRows.length,
+      todayTtsChars: todayRows.reduce((sum, r) => sum + r.ttsChars, 0),
+      todayTtsCacheHits: todayRows.reduce((sum, r) => sum + r.ttsCacheHits, 0),
+      todayAsrSeconds: todayRows.reduce((sum, r) => sum + r.asrSeconds, 0),
+    };
+  }
+
+  async listRedeemCodes(): Promise<RedeemCodeRecord[]> {
+    return Array.from(this.redeemCodes.values())
+      .map((item) => ({
+        code: item.code,
+        plan: item.plan,
+        durationDays: item.durationDays,
+        maxUses: item.maxUses,
+        usedCount: item.usedCount,
+        expiresAt: item.expiresAt,
+        note: item.note ?? '',
+        createdAt: item.createdAt ?? new Date().toISOString(),
+      }))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  async createRedeemCode(input: {
+    code: string;
+    plan: 'pro_monthly' | 'pro_annual';
+    durationDays: number;
+    maxUses: number;
+    expiresAt?: string | null;
+    note?: string;
+  }): Promise<RedeemCodeRecord> {
+    const code = input.code.trim().toUpperCase();
+    const record: RedeemCodeRecord = {
+      code,
+      plan: input.plan,
+      durationDays: Math.max(1, Math.floor(input.durationDays)),
+      maxUses: Math.max(1, Math.floor(input.maxUses)),
+      usedCount: 0,
+      expiresAt: input.expiresAt ?? null,
+      note: input.note?.trim() ?? '',
+      createdAt: new Date().toISOString(),
+    };
+    this.redeemCodes.set(code, record);
+    return { ...record };
+  }
+
+  async deleteRedeemCode(code: string): Promise<boolean> {
+    return this.redeemCodes.delete(code.trim().toUpperCase());
   }
 }

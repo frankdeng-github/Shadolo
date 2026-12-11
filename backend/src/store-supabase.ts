@@ -1,11 +1,18 @@
 import type {
+  AdminOverviewStats,
+  AdminUserSummary,
+  AdminUserUpdatePatch,
+  AppRuntimeConfig,
   CloudPlan,
   DailyUsageRecordParams,
   DataStore,
   EntitlementRecord,
+  FreeModeQuotaPolicy,
   OtpChallengeRecord,
   QuotaCheckResult,
+  RedeemCodeRecord,
   RedeemResult,
+  RuntimeConfigStoreResult,
   SyncRecord,
   UserProfileRecord,
 } from './types';
@@ -51,6 +58,7 @@ export class SupabaseDataStore implements DataStore {
   private readonly baseUrl: string;
   private readonly serviceKey: string;
   private readonly fetchImpl: typeof fetch;
+  private static fallbackRuntimeConfig: AppRuntimeConfig | null = null;
 
   constructor(supabaseUrl: string, serviceRoleKey: string, fetchImpl?: typeof fetch) {
     this.baseUrl = supabaseUrl
@@ -97,9 +105,36 @@ export class SupabaseDataStore implements DataStore {
       installFingerprint: row.install_fingerprint ? String(row.install_fingerprint) : null,
       onboardingCompleted: Boolean(row.onboarding_completed),
       preferredSource: String(row.preferred_source ?? 'youtube'),
+      isDisabled: Boolean(row.is_disabled),
+      adminNote: String(row.admin_note ?? ''),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
+  }
+
+  private mapRuntimeConfigRow(row: Record<string, unknown>, defaults: AppRuntimeConfig): AppRuntimeConfig {
+    return {
+      billingEnabled: row.billing_enabled !== undefined ? Boolean(row.billing_enabled) : defaults.billingEnabled,
+      cloudSpeechEnabled:
+        row.cloud_speech_enabled !== undefined ? Boolean(row.cloud_speech_enabled) : defaults.cloudSpeechEnabled,
+      freeApiFirst: row.free_api_first !== undefined ? Boolean(row.free_api_first) : defaults.freeApiFirst,
+      freeTtsCharsLimit: Number(row.free_tts_chars_limit ?? defaults.freeTtsCharsLimit),
+      freeAsrSecondsLimit: Number(row.free_asr_seconds_limit ?? defaults.freeAsrSecondsLimit),
+      noticeBanner: String(row.notice_banner ?? defaults.noticeBanner),
+      updatedAt: String(row.updated_at ?? new Date().toISOString()),
+    };
+  }
+
+  private isMissingSchemaError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return (
+      msg.includes('PGRST205') ||
+      msg.includes('PGRST204') ||
+      msg.includes('42P01') ||
+      msg.includes('42703') ||
+      msg.includes('does not exist') ||
+      msg.includes('Could not find the')
+    );
   }
 
   private mapEntitlement(row: Record<string, unknown>): EntitlementRecord {
@@ -350,11 +385,126 @@ export class SupabaseDataStore implements DataStore {
     });
   }
 
+  private async consumeFreeModeQuota(
+    userId: string,
+    ttsChars: number,
+    asrSeconds: number,
+    freeModePolicy: FreeModeQuotaPolicy,
+  ): Promise<QuotaCheckResult> {
+    const encoded = encodeURIComponent(userId);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const rows = await this.rest<Array<Record<string, unknown>>>(
+        `/rest/v1/user_entitlements?user_id=eq.${encoded}&limit=1`,
+      );
+      if (!rows[0]) {
+        const nowIso = new Date().toISOString();
+        return {
+          allowed: false,
+          reason: 'NOT_FOUND',
+          entitlement: {
+            userId,
+            plan: 'free',
+            trialEligible: false,
+            trialStartedAt: null,
+            trialEndsAt: null,
+            proExpiresAt: null,
+            ttsCharsUsed: 0,
+            ttsCharsLimit: 0,
+            asrSecondsUsed: 0,
+            asrSecondsLimit: 0,
+            quotaPeriodStart: nowIso,
+            trialReminderSent: false,
+            updatedAt: nowIso,
+          },
+        };
+      }
+      const ent = this.mapEntitlement(rows[0]);
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const periodExpired = Date.parse(ent.quotaPeriodStart) + 30 * 24 * 3600 * 1000 <= nowMs;
+      const baseTtsUsed = periodExpired ? 0 : ent.ttsCharsUsed;
+      const baseAsrUsed = periodExpired ? 0 : ent.asrSecondsUsed;
+      const effectiveTtsLimit = Math.max(ent.ttsCharsLimit, freeModePolicy.ttsCharsLimit);
+      const effectiveAsrLimit = Math.max(ent.asrSecondsLimit, freeModePolicy.asrSecondsLimit);
+
+      const view: EntitlementRecord = {
+        ...ent,
+        ttsCharsUsed: baseTtsUsed,
+        asrSecondsUsed: baseAsrUsed,
+        ttsCharsLimit: effectiveTtsLimit,
+        asrSecondsLimit: effectiveAsrLimit,
+        quotaPeriodStart: periodExpired ? nowIso : ent.quotaPeriodStart,
+      };
+      if (ttsChars > 0 && baseTtsUsed + ttsChars > effectiveTtsLimit) {
+        return { allowed: false, reason: 'QUOTA_EXCEEDED_TTS', entitlement: view };
+      }
+      if (asrSeconds > 0 && baseAsrUsed + asrSeconds > effectiveAsrLimit) {
+        return { allowed: false, reason: 'QUOTA_EXCEEDED_ASR', entitlement: view };
+      }
+
+      const nextTtsUsed = baseTtsUsed + Math.max(0, ttsChars);
+      const nextAsrUsed = baseAsrUsed + Math.max(0, asrSeconds);
+      if (ttsChars === 0 && asrSeconds === 0 && !periodExpired) {
+        return { allowed: true, reason: 'OK', entitlement: view };
+      }
+
+      const patchBody: Record<string, unknown> = {
+        tts_chars_used: nextTtsUsed,
+        asr_seconds_used: nextAsrUsed,
+        updated_at: nowIso,
+      };
+      if (periodExpired) patchBody.quota_period_start = nowIso;
+
+      const updated = await this.rest<Array<Record<string, unknown>>>(
+        `/rest/v1/user_entitlements?user_id=eq.${encoded}&tts_chars_used=eq.${ent.ttsCharsUsed}&asr_seconds_used=eq.${ent.asrSecondsUsed}`,
+        {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify(patchBody),
+        },
+      );
+      if (updated && updated.length > 0) {
+        return {
+          allowed: true,
+          reason: 'OK',
+          entitlement: {
+            ...this.mapEntitlement(updated[0]),
+            ttsCharsLimit: effectiveTtsLimit,
+            asrSecondsLimit: effectiveAsrLimit,
+          },
+        };
+      }
+    }
+    return {
+      allowed: false,
+      reason: 'QUOTA_EXCEEDED_TTS',
+      entitlement: (await this.getProfileAndEntitlement(userId))?.entitlement ?? {
+        userId,
+        plan: 'free',
+        trialEligible: false,
+        trialStartedAt: null,
+        trialEndsAt: null,
+        proExpiresAt: null,
+        ttsCharsUsed: 0,
+        ttsCharsLimit: freeModePolicy.ttsCharsLimit,
+        asrSecondsUsed: 0,
+        asrSecondsLimit: freeModePolicy.asrSecondsLimit,
+        quotaPeriodStart: new Date().toISOString(),
+        trialReminderSent: false,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  }
+
   async consumeQuotaAtomic(
     userId: string,
     ttsChars: number,
     asrSeconds: number,
+    freeModePolicy?: FreeModeQuotaPolicy | null,
   ): Promise<QuotaCheckResult> {
+    if (freeModePolicy) {
+      return this.consumeFreeModeQuota(userId, ttsChars, asrSeconds, freeModePolicy);
+    }
     const rows = await this.rest<Array<Record<string, unknown>>>('/rest/v1/rpc/consume_quota_atomic', {
       method: 'POST',
       body: JSON.stringify({
@@ -606,5 +756,320 @@ export class SupabaseDataStore implements DataStore {
       },
     );
     return updatedRows[0] ? this.mapEntitlement(updatedRows[0]) : null;
+  }
+
+  async getRuntimeConfig(defaults: AppRuntimeConfig): Promise<RuntimeConfigStoreResult> {
+    try {
+      const rows = await this.rest<Array<Record<string, unknown>>>(
+        '/rest/v1/app_runtime_config?id=eq.global&limit=1',
+      );
+      if (rows[0]) {
+        const config = this.mapRuntimeConfigRow(rows[0], defaults);
+        SupabaseDataStore.fallbackRuntimeConfig = config;
+        return { config, persistedInDb: true };
+      }
+      // Table exists but row missing -> seed global row
+      const seeded = await this.rest<Array<Record<string, unknown>>>('/rest/v1/app_runtime_config', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation,resolution=merge-duplicates' },
+        body: JSON.stringify({
+          id: 'global',
+          billing_enabled: defaults.billingEnabled,
+          cloud_speech_enabled: defaults.cloudSpeechEnabled,
+          free_api_first: defaults.freeApiFirst,
+          free_tts_chars_limit: defaults.freeTtsCharsLimit,
+          free_asr_seconds_limit: defaults.freeAsrSecondsLimit,
+          notice_banner: defaults.noticeBanner,
+          updated_at: defaults.updatedAt,
+        }),
+      });
+      const config = seeded[0] ? this.mapRuntimeConfigRow(seeded[0], defaults) : { ...defaults };
+      SupabaseDataStore.fallbackRuntimeConfig = config;
+      return { config, persistedInDb: true };
+    } catch (err) {
+      if (this.isMissingSchemaError(err)) {
+        const current = SupabaseDataStore.fallbackRuntimeConfig ?? { ...defaults };
+        SupabaseDataStore.fallbackRuntimeConfig = current;
+        return { config: { ...current }, persistedInDb: false };
+      }
+      throw err;
+    }
+  }
+
+  async updateRuntimeConfig(
+    patch: Partial<Omit<AppRuntimeConfig, 'updatedAt'>>,
+    defaults: AppRuntimeConfig,
+  ): Promise<RuntimeConfigStoreResult> {
+    const existing = await this.getRuntimeConfig(defaults);
+    const next: AppRuntimeConfig = {
+      ...existing.config,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    SupabaseDataStore.fallbackRuntimeConfig = next;
+    try {
+      const rows = await this.rest<Array<Record<string, unknown>>>('/rest/v1/app_runtime_config?on_conflict=id', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation,resolution=merge-duplicates' },
+        body: JSON.stringify({
+          id: 'global',
+          billing_enabled: next.billingEnabled,
+          cloud_speech_enabled: next.cloudSpeechEnabled,
+          free_api_first: next.freeApiFirst,
+          free_tts_chars_limit: next.freeTtsCharsLimit,
+          free_asr_seconds_limit: next.freeAsrSecondsLimit,
+          notice_banner: next.noticeBanner,
+          updated_at: next.updatedAt,
+        }),
+      });
+      const saved = rows[0] ? this.mapRuntimeConfigRow(rows[0], defaults) : next;
+      SupabaseDataStore.fallbackRuntimeConfig = saved;
+      return { config: saved, persistedInDb: true };
+    } catch (err) {
+      if (this.isMissingSchemaError(err)) {
+        return { config: { ...next }, persistedInDb: false };
+      }
+      throw err;
+    }
+  }
+
+  async listAdminUsers(options?: {
+    query?: string;
+    plan?: CloudPlan | 'all';
+    status?: 'all' | 'active' | 'disabled';
+    limit?: number;
+  }): Promise<AdminUserSummary[]> {
+    const today = new Date().toISOString().slice(0, 10);
+    const [profileRows, entRows, usageRows] = await Promise.all([
+      this.rest<Array<Record<string, unknown>>>('/rest/v1/user_profiles?order=created_at.desc&limit=500'),
+      this.rest<Array<Record<string, unknown>>>('/rest/v1/user_entitlements?limit=500'),
+      this.rest<Array<Record<string, unknown>>>(`/rest/v1/usage_daily?day=eq.${today}&limit=500`).catch(() => []),
+    ]);
+
+    const entByUser = new Map<string, EntitlementRecord>();
+    for (const row of entRows) {
+      if (row.user_id) entByUser.set(String(row.user_id), this.mapEntitlement(row));
+    }
+    const usageByUser = new Map<string, { ttsChars: number; ttsCacheHits: number; asrSeconds: number }>();
+    for (const row of usageRows) {
+      if (!row.user_id) continue;
+      usageByUser.set(String(row.user_id), {
+        ttsChars: Number(row.tts_chars ?? 0),
+        ttsCacheHits: Number(row.tts_cache_hits ?? 0),
+        asrSeconds: Number(row.asr_seconds ?? 0),
+      });
+    }
+
+    const q = options?.query?.trim().toLowerCase() ?? '';
+    const planFilter = options?.plan ?? 'all';
+    const statusFilter = options?.status ?? 'all';
+    const limit = Math.max(1, Math.min(500, options?.limit ?? 100));
+
+    const out: AdminUserSummary[] = [];
+    for (const row of profileRows) {
+      const profile = this.mapProfile(row);
+      const entitlement = entByUser.get(profile.userId);
+      if (!entitlement) continue;
+      const disabled = Boolean(profile.isDisabled);
+      if (statusFilter === 'active' && disabled) continue;
+      if (statusFilter === 'disabled' && !disabled) continue;
+      if (planFilter !== 'all' && entitlement.plan !== planFilter) continue;
+      if (
+        q &&
+        !profile.email.toLowerCase().includes(q) &&
+        !(profile.adminNote || '').toLowerCase().includes(q) &&
+        !profile.userId.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      const usage = usageByUser.get(profile.userId);
+      out.push({
+        profile,
+        entitlement,
+        todayTtsChars: usage?.ttsChars ?? 0,
+        todayTtsCacheHits: usage?.ttsCacheHits ?? 0,
+        todayAsrSeconds: usage?.asrSeconds ?? 0,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  async adminUpdateUser(
+    userId: string,
+    patch: AdminUserUpdatePatch,
+  ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord } | null> {
+    const existing = await this.getProfileAndEntitlement(userId);
+    if (!existing) return null;
+
+    const encoded = encodeURIComponent(userId);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (patch.isDisabled !== undefined || patch.adminNote !== undefined) {
+      const profPatch: Record<string, unknown> = { updated_at: nowIso };
+      if (patch.isDisabled !== undefined) profPatch.is_disabled = patch.isDisabled;
+      if (patch.adminNote !== undefined) profPatch.admin_note = patch.adminNote;
+      try {
+        await this.rest(`/rest/v1/user_profiles?user_id=eq.${encoded}`, {
+          method: 'PATCH',
+          body: JSON.stringify(profPatch),
+        });
+      } catch (err) {
+        if (this.isMissingSchemaError(err)) {
+          throw new Error('请先在 Supabase SQL Editor 运行 migration_20261211_admin_control.sql 以启用封禁/备注字段。');
+        }
+        throw err;
+      }
+    }
+
+    const ent = { ...existing.entitlement };
+    const entPatch: Record<string, unknown> = {};
+    if (patch.plan !== undefined) {
+      entPatch.plan = patch.plan;
+      ent.plan = patch.plan;
+      if (patch.plan === 'free') {
+        entPatch.tts_chars_limit = patch.ttsCharsLimit ?? 0;
+        entPatch.asr_seconds_limit = patch.asrSecondsLimit ?? 0;
+      } else if (patch.plan === 'trial') {
+        if (!ent.trialEndsAt || Date.parse(ent.trialEndsAt) <= nowMs) {
+          entPatch.trial_ends_at = new Date(nowMs + 7 * 24 * 3600 * 1000).toISOString();
+        }
+        entPatch.tts_chars_limit = patch.ttsCharsLimit ?? Math.max(ent.ttsCharsLimit, 20_000);
+        entPatch.asr_seconds_limit = patch.asrSecondsLimit ?? Math.max(ent.asrSecondsLimit, 3_600);
+      } else {
+        if (!ent.proExpiresAt || Date.parse(ent.proExpiresAt) <= nowMs) {
+          const days = patch.plan === 'pro_annual' ? 365 : 30;
+          entPatch.pro_expires_at = new Date(nowMs + days * 24 * 3600 * 1000).toISOString();
+        }
+        entPatch.tts_chars_limit = patch.ttsCharsLimit ?? Math.max(ent.ttsCharsLimit, 200_000);
+        entPatch.asr_seconds_limit = patch.asrSecondsLimit ?? Math.max(ent.asrSecondsLimit, 36_000);
+      }
+    }
+    if (patch.grantDays && patch.grantDays > 0) {
+      const baseMs = Math.max(
+        nowMs,
+        ent.proExpiresAt ? Date.parse(ent.proExpiresAt) : 0,
+        ent.trialEndsAt ? Date.parse(ent.trialEndsAt) : 0,
+      );
+      if (ent.plan === 'free' || ent.plan === 'trial') {
+        entPatch.plan = 'pro_monthly';
+      }
+      entPatch.pro_expires_at = new Date(baseMs + patch.grantDays * 24 * 3600 * 1000).toISOString();
+      entPatch.tts_chars_limit = Math.max(Number(entPatch.tts_chars_limit ?? ent.ttsCharsLimit), 200_000);
+      entPatch.asr_seconds_limit = Math.max(Number(entPatch.asr_seconds_limit ?? ent.asrSecondsLimit), 36_000);
+    }
+    if (patch.proExpiresAt !== undefined) entPatch.pro_expires_at = patch.proExpiresAt;
+    if (patch.trialEndsAt !== undefined) entPatch.trial_ends_at = patch.trialEndsAt;
+    if (patch.ttsCharsLimit !== undefined) entPatch.tts_chars_limit = Math.max(0, Math.floor(patch.ttsCharsLimit));
+    if (patch.asrSecondsLimit !== undefined) entPatch.asr_seconds_limit = Math.max(0, Math.floor(patch.asrSecondsLimit));
+    if (patch.resetUsage) {
+      entPatch.tts_chars_used = 0;
+      entPatch.asr_seconds_used = 0;
+      entPatch.quota_period_start = nowIso;
+    }
+
+    if (Object.keys(entPatch).length > 0) {
+      entPatch.updated_at = nowIso;
+      await this.rest(`/rest/v1/user_entitlements?user_id=eq.${encoded}`, {
+        method: 'PATCH',
+        body: JSON.stringify(entPatch),
+      });
+    }
+
+    return this.getProfileAndEntitlement(userId);
+  }
+
+  async getAdminOverviewStats(): Promise<AdminOverviewStats> {
+    const today = new Date().toISOString().slice(0, 10);
+    const [profileRows, entRows, usageRows] = await Promise.all([
+      this.rest<Array<Record<string, unknown>>>('/rest/v1/user_profiles?select=user_id,is_disabled&limit=2000').catch(
+        () => this.rest<Array<Record<string, unknown>>>('/rest/v1/user_profiles?select=user_id&limit=2000'),
+      ),
+      this.rest<Array<{ plan?: string }>>('/rest/v1/user_entitlements?select=plan&limit=2000'),
+      this.rest<Array<Record<string, unknown>>>(`/rest/v1/usage_daily?day=eq.${today}&limit=2000`).catch(() => []),
+    ]);
+
+    const planCounts: Record<CloudPlan, number> = {
+      free: 0,
+      trial: 0,
+      pro_monthly: 0,
+      pro_annual: 0,
+    };
+    for (const row of entRows) {
+      const p = String(row.plan ?? 'free') as CloudPlan;
+      if (p in planCounts) planCounts[p] += 1;
+    }
+
+    return {
+      totalUsers: profileRows.length,
+      disabledUsers: profileRows.filter((r) => Boolean(r.is_disabled)).length,
+      planCounts,
+      todayActiveUsers: usageRows.length,
+      todayTtsChars: usageRows.reduce((sum, r) => sum + Number(r.tts_chars ?? 0), 0),
+      todayTtsCacheHits: usageRows.reduce((sum, r) => sum + Number(r.tts_cache_hits ?? 0), 0),
+      todayAsrSeconds: usageRows.reduce((sum, r) => sum + Number(r.asr_seconds ?? 0), 0),
+    };
+  }
+
+  async listRedeemCodes(): Promise<RedeemCodeRecord[]> {
+    const rows = await this.rest<Array<Record<string, unknown>>>(
+      '/rest/v1/redeem_codes?order=created_at.desc&limit=200',
+    );
+    return rows.map((row) => ({
+      code: String(row.code),
+      plan: String(row.plan) as 'pro_monthly' | 'pro_annual',
+      durationDays: Number(row.duration_days ?? 30),
+      maxUses: Number(row.max_uses ?? 1),
+      usedCount: Number(row.used_count ?? 0),
+      expiresAt: row.expires_at ? String(row.expires_at) : null,
+      note: String(row.note ?? ''),
+      createdAt: String(row.created_at ?? new Date().toISOString()),
+    }));
+  }
+
+  async createRedeemCode(input: {
+    code: string;
+    plan: 'pro_monthly' | 'pro_annual';
+    durationDays: number;
+    maxUses: number;
+    expiresAt?: string | null;
+    note?: string;
+  }): Promise<RedeemCodeRecord> {
+    const code = input.code.trim().toUpperCase();
+    const rows = await this.rest<Array<Record<string, unknown>>>('/rest/v1/redeem_codes', {
+      method: 'POST',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        code,
+        plan: input.plan,
+        duration_days: Math.max(1, Math.floor(input.durationDays)),
+        max_uses: Math.max(1, Math.floor(input.maxUses)),
+        expires_at: input.expiresAt ?? null,
+        note: input.note?.trim() ?? '',
+      }),
+    });
+    const row = rows[0];
+    return {
+      code: String(row?.code ?? code),
+      plan: String(row?.plan ?? input.plan) as 'pro_monthly' | 'pro_annual',
+      durationDays: Number(row?.duration_days ?? input.durationDays),
+      maxUses: Number(row?.max_uses ?? input.maxUses),
+      usedCount: Number(row?.used_count ?? 0),
+      expiresAt: row?.expires_at ? String(row.expires_at) : null,
+      note: String(row?.note ?? input.note ?? ''),
+      createdAt: String(row?.created_at ?? new Date().toISOString()),
+    };
+  }
+
+  async deleteRedeemCode(code: string): Promise<boolean> {
+    const rows = await this.rest<Array<{ code?: string }>>(
+      `/rest/v1/redeem_codes?code=eq.${encodeURIComponent(code.trim().toUpperCase())}`,
+      {
+        method: 'DELETE',
+        headers: { Prefer: 'return=representation' },
+      },
+    );
+    return Array.isArray(rows) && rows.length > 0;
   }
 }

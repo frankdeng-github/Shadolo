@@ -10,6 +10,8 @@ create table if not exists public.user_profiles (
   install_fingerprint text,
   onboarding_completed boolean not null default false,
   preferred_source text not null default 'youtube',
+  is_disabled boolean not null default false,
+  admin_note text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -95,6 +97,30 @@ create table if not exists public.email_otp_codes (
 create index if not exists idx_email_otp_lookup
   on public.email_otp_codes (email, created_at desc);
 
+-- 7. Global runtime control flags (remote billing toggle, cloud circuit breaker, free-mode limits)
+create table if not exists public.app_runtime_config (
+  id text primary key default 'global',
+  billing_enabled boolean not null default false,
+  cloud_speech_enabled boolean not null default true,
+  free_api_first boolean not null default true,
+  free_tts_chars_limit integer not null default 50000 check (free_tts_chars_limit >= 0),
+  free_asr_seconds_limit integer not null default 7200 check (free_asr_seconds_limit >= 0),
+  notice_banner text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+insert into public.app_runtime_config (
+  id,
+  billing_enabled,
+  cloud_speech_enabled,
+  free_api_first,
+  free_tts_chars_limit,
+  free_asr_seconds_limit,
+  notice_banner
+)
+values ('global', false, true, true, 50000, 7200, '')
+on conflict (id) do nothing;
+
 -- ============================================================================
 -- Row Level Security (RLS)
 -- Users can read their own profile/entitlements/sync records,
@@ -109,6 +135,7 @@ alter table public.redeem_redemptions enable row level security;
 alter table public.user_sync_records enable row level security;
 alter table public.usage_daily enable row level security;
 alter table public.email_otp_codes enable row level security;
+alter table public.app_runtime_config enable row level security;
 
 drop policy if exists "Users can read own profile" on public.user_profiles;
 create policy "Users can read own profile"

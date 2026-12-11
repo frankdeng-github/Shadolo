@@ -20,6 +20,10 @@ const vars = loadDevVars(path.resolve(process.cwd(), '.dev.vars'));
 const env: WorkerEnv = {
   APP_ENV: 'local-dev',
   JWT_SECRET: vars.JWT_SECRET || 'local-dev-fallback-secret-change-me-32bytes',
+  ADMIN_API_KEY: vars.ADMIN_API_KEY || 'shadolo-local-admin',
+  BILLING_ENABLED_DEFAULT: vars.BILLING_ENABLED_DEFAULT || 'false',
+  FREE_TTS_CHARS_LIMIT: vars.FREE_TTS_CHARS_LIMIT || '50000',
+  FREE_ASR_SECONDS_LIMIT: vars.FREE_ASR_SECONDS_LIMIT || '7200',
   SUPABASE_URL: vars.SUPABASE_URL,
   SUPABASE_SERVICE_ROLE_KEY: vars.SUPABASE_SERVICE_ROLE_KEY,
   RESEND_API_KEY: vars.RESEND_API_KEY,

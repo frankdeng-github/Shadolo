@@ -9,6 +9,7 @@ import {
   db,
   deleteMistakeWord,
   deleteSavedCard,
+  deleteSessionProgress,
   listMistakeWords,
   listSavedCards,
   listSessionProgress,
@@ -56,13 +57,17 @@ export interface SyncRunSummary {
 }
 
 async function applyRemoteSavedCard(rec: CloudSyncRecord, database: ShadoloDatabase): Promise<boolean> {
-  const local = await database.savedCards.get(rec.entityId);
+  const [local, localTomb] = await Promise.all([
+    database.savedCards.get(rec.entityId),
+    database.syncTombstones.get(`saved_card:${rec.entityId}`),
+  ]);
   const localTs = local?.updatedAt ?? 0;
   if (rec.deletedAtMs !== null) {
     if (rec.deletedAtMs < localTs) return false;
     await deleteSavedCard(rec.entityId, database, { recordTombstone: true, deletedAtMs: rec.deletedAtMs });
     return true;
   }
+  if (localTomb && localTomb.deletedAtMs >= rec.updatedAtMs) return false;
   if (rec.updatedAtMs <= localTs) return false;
   const card = rec.payload as unknown as SavedCard;
   await database.savedCards.put({
@@ -76,13 +81,17 @@ async function applyRemoteSavedCard(rec: CloudSyncRecord, database: ShadoloDatab
 }
 
 async function applyRemoteMistakeWord(rec: CloudSyncRecord, database: ShadoloDatabase): Promise<boolean> {
-  const local = await database.mistakeWords.get(rec.entityId);
+  const [local, localTomb] = await Promise.all([
+    database.mistakeWords.get(rec.entityId),
+    database.syncTombstones.get(`mistake_word:${rec.entityId}`),
+  ]);
   const localTs = local?.updatedAt ?? 0;
   if (rec.deletedAtMs !== null) {
     if (rec.deletedAtMs < localTs) return false;
     await deleteMistakeWord(rec.entityId, database, { recordTombstone: true, deletedAtMs: rec.deletedAtMs });
     return true;
   }
+  if (localTomb && localTomb.deletedAtMs >= rec.updatedAtMs) return false;
   if (rec.updatedAtMs <= localTs) return false;
   const entry = rec.payload as unknown as MistakeWordEntry;
   await database.mistakeWords.put({ ...entry, id: rec.entityId, updatedAt: rec.updatedAtMs });
@@ -91,11 +100,25 @@ async function applyRemoteMistakeWord(rec: CloudSyncRecord, database: ShadoloDat
 }
 
 async function applyRemoteSession(rec: CloudSyncRecord, database: ShadoloDatabase): Promise<boolean> {
-  if (rec.deletedAtMs !== null) return false;
-  const local = await database.sessions.get(rec.entityId);
-  if (rec.updatedAtMs <= (local?.updatedAt ?? 0)) return false;
+  const [local, localTomb] = await Promise.all([
+    database.sessions.get(rec.entityId),
+    database.syncTombstones.get(`session:${rec.entityId}`),
+  ]);
+  const localTs = local?.updatedAt ?? 0;
+  if (rec.deletedAtMs !== null) {
+    if (rec.deletedAtMs < localTs) return false;
+    await deleteSessionProgress(rec.entityId, database, {
+      recordTombstone: true,
+      deletedAtMs: rec.deletedAtMs,
+      deleteMatchingCanonicalUrl: false,
+    });
+    return true;
+  }
+  if (localTomb && localTomb.deletedAtMs >= rec.updatedAtMs) return false;
+  if (rec.updatedAtMs <= localTs) return false;
   const session = rec.payload as unknown as SessionProgressRecord;
   await database.sessions.put({ ...session, sessionId: rec.entityId, updatedAt: rec.updatedAtMs });
+  await database.syncTombstones.delete(`session:${rec.entityId}`);
   return true;
 }
 

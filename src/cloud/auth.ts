@@ -1,9 +1,16 @@
-import type { CloudAuthState, EntitlementSnapshot } from '../core/types';
+import {
+  DEFAULT_CLOUD_RUNTIME_CONFIG,
+  type CloudAuthState,
+  type CloudRuntimeConfig,
+  type EntitlementSnapshot,
+} from '../core/types';
 import { logIgnoredError } from '../core/log';
 
 const AUTH_STORAGE_KEY = 'shadolo_cloud_auth_v1';
+const RUNTIME_CONFIG_STORAGE_KEY = 'shadolo_cloud_runtime_config_v1';
 
 const localListeners = new Set<(state: CloudAuthState) => void>();
+const runtimeConfigListeners = new Set<(config: CloudRuntimeConfig) => void>();
 let authWriteQueue: Promise<void> = Promise.resolve();
 
 function generateInstallFingerprint(): string {
@@ -221,4 +228,78 @@ export function shouldShowTrialTimeline(auth: CloudAuthState | null | undefined)
 export function computeAnnualSavingsPct(monthlyPrice: number, annualPrice: number): number {
   if (monthlyPrice <= 0 || annualPrice <= 0) return 0;
   return Math.max(0, Math.round((1 - annualPrice / (monthlyPrice * 12)) * 100));
+}
+
+export function normalizeRuntimeConfig(
+  raw: Partial<CloudRuntimeConfig> | null | undefined,
+): CloudRuntimeConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_CLOUD_RUNTIME_CONFIG };
+  return {
+    billingEnabled:
+      typeof raw.billingEnabled === 'boolean'
+        ? raw.billingEnabled
+        : DEFAULT_CLOUD_RUNTIME_CONFIG.billingEnabled,
+    cloudSpeechEnabled:
+      typeof raw.cloudSpeechEnabled === 'boolean'
+        ? raw.cloudSpeechEnabled
+        : DEFAULT_CLOUD_RUNTIME_CONFIG.cloudSpeechEnabled,
+    freeApiFirst:
+      typeof raw.freeApiFirst === 'boolean'
+        ? raw.freeApiFirst
+        : DEFAULT_CLOUD_RUNTIME_CONFIG.freeApiFirst,
+    freeTtsCharsLimit:
+      typeof raw.freeTtsCharsLimit === 'number' && Number.isFinite(raw.freeTtsCharsLimit)
+        ? Math.max(0, Math.floor(raw.freeTtsCharsLimit))
+        : DEFAULT_CLOUD_RUNTIME_CONFIG.freeTtsCharsLimit,
+    freeAsrSecondsLimit:
+      typeof raw.freeAsrSecondsLimit === 'number' && Number.isFinite(raw.freeAsrSecondsLimit)
+        ? Math.max(0, Math.floor(raw.freeAsrSecondsLimit))
+        : DEFAULT_CLOUD_RUNTIME_CONFIG.freeAsrSecondsLimit,
+    noticeBanner: typeof raw.noticeBanner === 'string' ? raw.noticeBanner.trim() : '',
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+  };
+}
+
+export function loadRuntimeConfigSync(): CloudRuntimeConfig {
+  try {
+    if (typeof localStorage === 'undefined') return { ...DEFAULT_CLOUD_RUNTIME_CONFIG };
+    const raw = localStorage.getItem(RUNTIME_CONFIG_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_CLOUD_RUNTIME_CONFIG };
+    return normalizeRuntimeConfig(JSON.parse(raw) as Partial<CloudRuntimeConfig>);
+  } catch {
+    return { ...DEFAULT_CLOUD_RUNTIME_CONFIG };
+  }
+}
+
+export function saveRuntimeConfig(next: Partial<CloudRuntimeConfig>): CloudRuntimeConfig {
+  const previous = loadRuntimeConfigSync();
+  const normalized = normalizeRuntimeConfig(next);
+  const changed =
+    previous.billingEnabled !== normalized.billingEnabled ||
+    previous.cloudSpeechEnabled !== normalized.cloudSpeechEnabled ||
+    previous.freeApiFirst !== normalized.freeApiFirst ||
+    previous.freeTtsCharsLimit !== normalized.freeTtsCharsLimit ||
+    previous.freeAsrSecondsLimit !== normalized.freeAsrSecondsLimit ||
+    previous.noticeBanner !== normalized.noticeBanner ||
+    previous.updatedAt !== normalized.updatedAt;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(RUNTIME_CONFIG_STORAGE_KEY, JSON.stringify(normalized));
+    }
+  } catch (err) {
+    logIgnoredError('cloud-auth:runtime-config-write', err);
+  }
+  if (changed) {
+    for (const listener of runtimeConfigListeners) {
+      listener(normalized);
+    }
+  }
+  return normalized;
+}
+
+export function onRuntimeConfigChanged(listener: (next: CloudRuntimeConfig) => void): () => void {
+  runtimeConfigListeners.add(listener);
+  return () => {
+    runtimeConfigListeners.delete(listener);
+  };
 }

@@ -8,7 +8,12 @@ import {
   Sparkle,
   X,
 } from '@phosphor-icons/react';
-import type { CloudAuthState, EntitlementSnapshot, UiLocale } from '../../../core/types';
+import type {
+  CloudAuthState,
+  CloudRuntimeConfig,
+  EntitlementSnapshot,
+  UiLocale,
+} from '../../../core/types';
 import {
   computeQuotaRatios,
   computeTrialDaysLeft,
@@ -19,6 +24,7 @@ import {
 export interface AccountBannerProps {
   locale: UiLocale;
   auth: CloudAuthState;
+  runtimeConfig?: CloudRuntimeConfig;
   dismissed: boolean;
   onDismiss: () => void;
   onOpenPaywall: () => void;
@@ -53,14 +59,89 @@ function resolveBannerHeadline(
 export const AccountBanner: React.FC<AccountBannerProps> = ({
   locale,
   auth,
+  runtimeConfig,
   dismissed,
   onDismiss,
   onOpenPaywall,
 }) => {
-  if (dismissed || !isSignedIn(auth) || !auth.entitlement) return null;
+  if (dismissed) return null;
+  const billingEnabled = runtimeConfig?.billingEnabled ?? false;
+  const noticeBanner = runtimeConfig?.noticeBanner?.trim() || '';
+
+  if (noticeBanner && (!billingEnabled || !isSignedIn(auth))) {
+    return (
+      <div
+        className="mx-3 mb-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl border px-3 py-2"
+        style={{
+          backgroundColor: 'var(--accent-primary-soft)',
+          borderColor: 'var(--accent-primary)',
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-semibold">
+          <Sparkle
+            className="h-4 w-4 shrink-0"
+            weight="duotone"
+            style={{ color: 'var(--accent-primary-ink)' }}
+          />
+          <span className="truncate" title={noticeBanner}>{noticeBanner}</span>
+        </div>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label={locale === 'en' ? 'Dismiss notice' : '暂时关闭提示'}
+          className="tactile-btn hover-surface inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <X className="h-3.5 w-3.5" weight="bold" />
+        </button>
+      </div>
+    );
+  }
+
+  if (!isSignedIn(auth) || !auth.entitlement) return null;
 
   const isEn = locale === 'en';
   const ent = auth.entitlement;
+
+  if (!billingEnabled) {
+    const ttsLimit = Math.max(ent.ttsCharsLimit, runtimeConfig?.freeTtsCharsLimit ?? 0);
+    const asrLimit = Math.max(ent.asrSecondsLimit, runtimeConfig?.freeAsrSecondsLimit ?? 0);
+    const ttsFull = ttsLimit > 0 && ent.ttsCharsUsed >= ttsLimit;
+    const asrFull = asrLimit > 0 && ent.asrSecondsUsed >= asrLimit;
+    if (!ttsFull && !asrFull) return null;
+    return (
+      <div
+        className="mx-3 mb-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl border px-3 py-2"
+        style={{
+          backgroundColor: 'var(--accent-highlight-soft)',
+          borderColor: 'var(--accent-highlight)',
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-semibold">
+          <Sparkle
+            className="h-4 w-4 shrink-0"
+            weight="duotone"
+            style={{ color: 'var(--accent-highlight-ink)' }}
+          />
+          <span className="truncate">
+            {isEn
+              ? 'Free cloud quota reached · Switched to browser voice'
+              : '本期免费云端配额已用尽 · 已自动切回浏览器免费语音'}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label={isEn ? 'Dismiss notice' : '暂时关闭提示'}
+          className="tactile-btn hover-surface inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <X className="h-3.5 w-3.5" weight="bold" />
+        </button>
+      </div>
+    );
+  }
+
   const daysLeft = computeTrialDaysLeft(ent);
   const { ttsPct, asrPct, isLow, isExhausted } = computeQuotaRatios(ent);
   const active = hasActiveCloudPlan(ent);
@@ -113,6 +194,7 @@ export const AccountBanner: React.FC<AccountBannerProps> = ({
 export interface AccountSettingsCardProps {
   locale: UiLocale;
   auth: CloudAuthState;
+  runtimeConfig?: CloudRuntimeConfig;
   syncing: boolean;
   onOpenSignIn: () => void;
   onOpenPaywall: () => void;
@@ -120,7 +202,15 @@ export interface AccountSettingsCardProps {
   onSignOut: () => void;
 }
 
-function resolvePlanBadge(ent: EntitlementSnapshot | null, isEn: boolean, daysLeft: number): string {
+function resolvePlanBadge(
+  ent: EntitlementSnapshot | null,
+  isEn: boolean,
+  daysLeft: number,
+  billingEnabled: boolean,
+): string {
+  if (!billingEnabled && !ent?.plan?.startsWith('pro')) {
+    return isEn ? 'Free Beta' : '公测免费';
+  }
   switch (ent?.plan) {
     case 'pro_annual':
       return isEn ? 'Pro Annual' : '年度 Pro';
@@ -158,9 +248,10 @@ const QuotaProgressRow: React.FC<{
 
 const OfflineAccountCard: React.FC<{
   isEn: boolean;
+  billingEnabled: boolean;
   onOpenSignIn: () => void;
   onOpenPaywall: () => void;
-}> = ({ isEn, onOpenSignIn, onOpenPaywall }) => (
+}> = ({ isEn, billingEnabled, onOpenSignIn, onOpenPaywall }) => (
   <section className="q-card space-y-3 p-3.5">
     <div className="space-y-1">
       <div className="flex items-center gap-1.5 text-[13px] font-bold">
@@ -168,9 +259,13 @@ const OfflineAccountCard: React.FC<{
         <span>{isEn ? 'Offline Free Mode' : '未登录 · 本地离线模式'}</span>
       </div>
       <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-        {isEn
-          ? 'Sign in to claim your 7-day Pro trial (no card) and sync Vault & mistakes across devices.'
-          : '登录即领 7 天免绑卡 Pro 试用（高清语音 + 云端评分 + 跨设备同步）'}
+        {billingEnabled
+          ? isEn
+            ? 'Sign in to claim your 7-day Pro trial (no card) and sync Vault & mistakes across devices.'
+            : '登录即领 7 天免绑卡 Pro 试用（高清语音 + 云端评分 + 跨设备同步）'
+          : isEn
+            ? 'Sign in to use free cloud TTS, cloud ASR scoring, and cross-device Vault sync.'
+            : '免费公测开放中 · 登录即可免费使用云端高清发音、跟读评分与跨设备同步'}
       </p>
     </div>
     <div className="flex gap-2">
@@ -180,15 +275,25 @@ const OfflineAccountCard: React.FC<{
         className="q-button inline-flex h-10 flex-1 items-center justify-center gap-1.5 px-3 text-[12px]"
       >
         <Sparkle className="h-4 w-4" weight="duotone" />
-        <span>{isEn ? 'Sign In & Start 7-Day Trial' : '登录并开启 7 天试用'}</span>
+        <span>
+          {billingEnabled
+            ? isEn
+              ? 'Sign In & Start 7-Day Trial'
+              : '登录并开启 7 天试用'
+            : isEn
+              ? 'Sign In (Free Cloud)'
+              : '登录开启免费云端服务'}
+        </span>
       </button>
-      <button
-        type="button"
-        onClick={onOpenPaywall}
-        className="q-button-soft inline-flex h-10 items-center justify-center px-3 text-[12px]"
-      >
-        {isEn ? 'Plans' : '查看方案'}
-      </button>
+      {billingEnabled && (
+        <button
+          type="button"
+          onClick={onOpenPaywall}
+          className="q-button-soft inline-flex h-10 items-center justify-center px-3 text-[12px]"
+        >
+          {isEn ? 'Plans' : '查看方案'}
+        </button>
+      )}
     </div>
   </section>
 );
@@ -269,6 +374,7 @@ const AccountQuotaBox: React.FC<{
 export const AccountSettingsCard: React.FC<AccountSettingsCardProps> = ({
   locale,
   auth,
+  runtimeConfig,
   syncing,
   onOpenSignIn,
   onOpenPaywall,
@@ -276,32 +382,47 @@ export const AccountSettingsCard: React.FC<AccountSettingsCardProps> = ({
   onSignOut,
 }) => {
   const isEn = locale === 'en';
+  const billingEnabled = runtimeConfig?.billingEnabled ?? false;
   if (!isSignedIn(auth) || !auth.profile) {
     return (
-      <OfflineAccountCard isEn={isEn} onOpenSignIn={onOpenSignIn} onOpenPaywall={onOpenPaywall} />
+      <OfflineAccountCard
+        isEn={isEn}
+        billingEnabled={billingEnabled}
+        onOpenSignIn={onOpenSignIn}
+        onOpenPaywall={onOpenPaywall}
+      />
     );
   }
 
-  const ent = auth.entitlement;
+  const rawEnt = auth.entitlement;
+  const ent =
+    rawEnt && !billingEnabled
+      ? {
+          ...rawEnt,
+          ttsCharsLimit: Math.max(rawEnt.ttsCharsLimit, runtimeConfig?.freeTtsCharsLimit ?? 0),
+          asrSecondsLimit: Math.max(rawEnt.asrSecondsLimit, runtimeConfig?.freeAsrSecondsLimit ?? 0),
+        }
+      : rawEnt;
   const { ttsPct, asrPct } = computeQuotaRatios(ent);
-  const planBadge = resolvePlanBadge(ent, isEn, computeTrialDaysLeft(ent));
+  const planBadge = resolvePlanBadge(ent, isEn, computeTrialDaysLeft(ent), billingEnabled);
   const isPro = Boolean(ent?.plan?.startsWith('pro'));
   const paywallLabel = isPro
     ? isEn ? 'Manage / Redeem' : '续费 / 兑换码'
     : isEn ? 'Upgrade Pro' : '升级 Pro / 兑换码';
+  const showQuotaBox = Boolean(ent && (ent.plan !== 'free' || !billingEnabled));
 
   return (
     <section className="q-card space-y-3 p-3.5">
       <SignedInAccountHeader
         email={auth.profile.email}
-        plan={ent?.plan}
+        plan={billingEnabled ? ent?.plan : 'beta'}
         planBadge={planBadge}
         lastSyncAtMs={auth.lastSyncAtMs}
         isEn={isEn}
         onSignOut={onSignOut}
       />
 
-      {ent && ent.plan !== 'free' && (
+      {showQuotaBox && ent && (
         <AccountQuotaBox
           ttsCharsUsed={ent.ttsCharsUsed}
           ttsCharsLimit={ent.ttsCharsLimit}
@@ -314,22 +435,24 @@ export const AccountSettingsCard: React.FC<AccountSettingsCardProps> = ({
       )}
 
       <div className="flex gap-2">
-        <button
-          type="button"
-          onClick={onOpenPaywall}
-          className="q-button inline-flex h-9 flex-1 items-center justify-center gap-1.5 text-[12px]"
-        >
-          <Crown className="h-4 w-4" weight="duotone" />
-          <span>{paywallLabel}</span>
-        </button>
+        {billingEnabled && (
+          <button
+            type="button"
+            onClick={onOpenPaywall}
+            className="q-button inline-flex h-9 flex-1 items-center justify-center gap-1.5 text-[12px]"
+          >
+            <Crown className="h-4 w-4" weight="duotone" />
+            <span>{paywallLabel}</span>
+          </button>
+        )}
         <button
           type="button"
           disabled={syncing}
           onClick={onSyncNow}
-          className="q-button-soft inline-flex h-9 items-center justify-center gap-1 px-3 text-[11.5px] disabled:opacity-50"
+          className={`q-button-soft inline-flex h-9 items-center justify-center gap-1 px-3 text-[11.5px] disabled:opacity-50 ${billingEnabled ? '' : 'flex-1'}`}
         >
           <ArrowsClockwise className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} weight="bold" />
-          <span>{isEn ? 'Sync' : '同步'}</span>
+          <span>{isEn ? (billingEnabled ? 'Sync' : 'Sync Cloud Vault') : billingEnabled ? '同步' : '立即云同步'}</span>
         </button>
       </div>
     </section>

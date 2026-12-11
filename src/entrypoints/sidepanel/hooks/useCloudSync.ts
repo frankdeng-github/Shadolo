@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import type { CloudAuthState, UserSettings } from '../../../core/types';
+import type { CloudAuthState, CloudRuntimeConfig, UserSettings } from '../../../core/types';
 import { logIgnoredError } from '../../../core/log';
 import {
   createDefaultAuthState,
   isSignedIn,
   loadAuthState,
+  loadRuntimeConfigSync,
   onAuthStateChanged,
+  onRuntimeConfigChanged,
 } from '../../../cloud/auth';
 import { defaultCloudClient, onCloudQuotaBlocked } from '../../../cloud/client';
 import { syncWithCloud } from '../../../cloud/sync';
@@ -23,6 +25,9 @@ export function useCloudSync({
   onOpenPaywall,
 }: UseCloudSyncOptions) {
   const [authState, setAuthState] = useState<CloudAuthState>(() => createDefaultAuthState());
+  const [runtimeConfig, setRuntimeConfig] = useState<CloudRuntimeConfig>(() => loadRuntimeConfigSync());
+  const runtimeConfigRef = useRef(runtimeConfig);
+  runtimeConfigRef.current = runtimeConfig;
   const [authLoaded, setAuthLoaded] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const syncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -74,6 +79,10 @@ export function useCloudSync({
           .fetchMe()
           .then(() => runCloudSyncNow(true))
           .catch((err) => logIgnoredError('cloud-sync:boot-fetch-me', err));
+      } else {
+        void defaultCloudClient
+          .fetchRuntimeConfig()
+          .catch((err) => logIgnoredError('cloud-sync:boot-fetch-config', err));
       }
     });
 
@@ -81,8 +90,42 @@ export function useCloudSync({
       setAuthState(next);
     });
 
+    const unsubConfig = onRuntimeConfigChanged((next) => {
+      runtimeConfigRef.current = next;
+      setRuntimeConfig(next);
+    });
+
     const unsubQuota = onCloudQuotaBlocked(({ code }) => {
       const isEn = settingsRef.current.uiLocale === 'en';
+      const billingEnabled = runtimeConfigRef.current.billingEnabled;
+
+      if (code === 'ACCOUNT_DISABLED') {
+        toast.error(
+          isEn
+            ? 'This account has been disabled by the administrator.'
+            : '该账号已被管理员停用，已自动退出登录',
+        );
+        return;
+      }
+
+      if (code === 'CLOUD_SPEECH_DISABLED') {
+        toast.warning(
+          isEn
+            ? 'Cloud speech is paused — switched to Free browser voice.'
+            : '云端语音维护中，已自动切回免费浏览器语音',
+        );
+        return;
+      }
+
+      if (!billingEnabled) {
+        toast.warning(
+          isEn
+            ? 'Free cloud quota reached for this period — switched to browser voice.'
+            : '本期免费云端配额已用尽，已自动切回浏览器免费语音',
+        );
+        return;
+      }
+
       const message =
         code === 'TRIAL_EXPIRED'
           ? isEn
@@ -103,6 +146,7 @@ export function useCloudSync({
     return () => {
       active = false;
       unsubAuth();
+      unsubConfig();
       unsubQuota();
       if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
     };
@@ -111,6 +155,7 @@ export function useCloudSync({
   return {
     authState,
     setAuthState,
+    runtimeConfig,
     authLoaded,
     syncing,
     runCloudSyncNow,

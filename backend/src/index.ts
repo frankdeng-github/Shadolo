@@ -10,12 +10,16 @@ import {
 import { InMemoryDataStore, SupabaseDataStore } from './store';
 import type { DataStore, TtsCacheStore, WorkerEnv } from './types';
 import {
+  AccountDisabledCache,
   AuthWarmCache,
+  buildDefaultRuntimeConfig,
   EntitlementWarmCache,
   MemoryTtsCacheStore,
   R2TtsCacheStore,
+  RuntimeConfigWarmCache,
   type RequireAuthMiddleware,
 } from './cache';
+import { registerAdminRoutes } from './routes/admin';
 import { registerAuthRoutes, type ResolvedGatewayDeps } from './routes/auth';
 import { registerRewardsRoutes } from './routes/rewards';
 import { registerSpeechRoutes } from './routes/speech';
@@ -63,6 +67,8 @@ export function createBackendApp(depsOverrides: GatewayDeps = {}) {
   const app = new Hono<{ Bindings: WorkerEnv; Variables: { session?: SessionJwtPayload } }>();
   const warmCache = new EntitlementWarmCache();
   const authWarmCache = new AuthWarmCache();
+  const configCache = new RuntimeConfigWarmCache();
+  const disabledCache = new AccountDisabledCache();
   const resolveDeps = (env: WorkerEnv) => resolveRuntimeDeps(env, depsOverrides);
 
   app.use(
@@ -74,8 +80,8 @@ export function createBackendApp(depsOverrides: GatewayDeps = {}) {
         ).split(',');
         return isOriginAllowed(origin, patterns) ? origin || '*' : '';
       },
-      allowMethods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
-      allowHeaders: ['Authorization', 'Content-Type'],
+      allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Authorization', 'Content-Type', 'X-Admin-Key'],
       exposeHeaders: [
         'X-Shadolo-Cache',
         'X-Shadolo-Provider',
@@ -98,6 +104,20 @@ export function createBackendApp(depsOverrides: GatewayDeps = {}) {
     if (!payload) {
       return c.json({ error: 'TOKEN_INVALID', message: 'Access token is invalid or expired.' }, 401);
     }
+
+    let isDisabled = c.env?.APP_ENV !== 'test' ? disabledCache.get(payload.sub) : null;
+    if (isDisabled === null) {
+      const { store } = resolveDeps(c.env);
+      const found = await store.getProfileAndEntitlement(payload.sub);
+      isDisabled = Boolean(found?.profile.isDisabled);
+      if (c.env?.APP_ENV !== 'test') {
+        disabledCache.set(payload.sub, isDisabled);
+      }
+    }
+    if (isDisabled) {
+      return c.json({ error: 'ACCOUNT_DISABLED', message: '该账号已被停用，请联系管理员。' }, 403);
+    }
+
     c.set('session', payload);
     await next();
   };
@@ -111,16 +131,21 @@ export function createBackendApp(depsOverrides: GatewayDeps = {}) {
     c.json({ ok: true, service: 'shadolo-api', env: c.env?.APP_ENV || 'dev' }),
   );
 
-  registerAuthRoutes(app, requireAuth, resolveDeps, warmCache, authWarmCache);
+  registerAuthRoutes(app, requireAuth, resolveDeps, warmCache, authWarmCache, configCache, disabledCache);
   registerRewardsRoutes(app, requireAuth, resolveDeps, warmCache, authWarmCache);
-  registerSpeechRoutes(app, requireAuth, resolveDeps, warmCache);
+  registerSpeechRoutes(app, requireAuth, resolveDeps, warmCache, configCache);
   registerSyncAndBillingRoutes(app, requireAuth, resolveDeps, warmCache, authWarmCache);
+  registerAdminRoutes(app, resolveDeps, warmCache, authWarmCache, configCache, disabledCache);
 
   return app;
 }
 
 export async function runTrialReminderJob(env: WorkerEnv, depsOverrides: GatewayDeps = {}): Promise<number> {
   const { store, email } = resolveRuntimeDeps(env, depsOverrides);
+  const { config } = await store.getRuntimeConfig(buildDefaultRuntimeConfig(env));
+  if (!config.billingEnabled) {
+    return 0;
+  }
   const dueUsers = await store.listDueTrialReminders(48);
   let sent = 0;
   for (const user of dueUsers) {

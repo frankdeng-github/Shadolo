@@ -198,6 +198,7 @@ export async function upsertSessionProgress(
   database: ShadoloDatabase = db,
 ): Promise<void> {
   await database.sessions.put(progress);
+  await clearSyncTombstone('session', progress.sessionId, database);
 }
 
 export async function getSessionProgressByUrl(
@@ -220,8 +221,44 @@ export async function getSessionProgressByUrl(
 export async function deleteSessionProgress(
   sessionId: string,
   database: ShadoloDatabase = db,
+  options: {
+    recordTombstone?: boolean;
+    deletedAtMs?: number;
+    deleteMatchingCanonicalUrl?: boolean;
+  } = {},
 ): Promise<void> {
-  await database.sessions.delete(sessionId);
+  const deletedAtMs = options.deletedAtMs ?? Date.now();
+  const existing = await database.sessions.get(sessionId);
+  const idsToDelete = new Set<string>([sessionId]);
+
+  if (
+    options.deleteMatchingCanonicalUrl !== false &&
+    existing?.sourceUrl &&
+    existing.sourceUrl !== 'shadolo://scratchpad'
+  ) {
+    const canonical = normalizeSessionUrl(existing.sourceUrl);
+    if (canonical) {
+      const allSessions = await database.sessions.toArray();
+      for (const row of allSessions) {
+        if (row.sourceUrl && normalizeSessionUrl(row.sourceUrl) === canonical) {
+          idsToDelete.add(row.sessionId);
+        }
+      }
+    }
+  }
+
+  const targetIds = Array.from(idsToDelete);
+  await database.sessions.bulkDelete(targetIds);
+  if (options.recordTombstone !== false) {
+    await database.syncTombstones.bulkPut(
+      targetIds.map((id) => ({
+        key: `session:${id}`,
+        entityType: 'session' as const,
+        entityId: id,
+        deletedAtMs,
+      })),
+    );
+  }
 }
 
 async function recordSyncTombstone(

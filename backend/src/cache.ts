@@ -1,4 +1,5 @@
 import type {
+  AppRuntimeConfig,
   EntitlementRecord,
   OtpChallengeRecord,
   TtsCacheStore,
@@ -26,8 +27,74 @@ interface CachedEntitlementEntry {
 const ENTITLEMENT_CACHE_TTL_MS = 60_000;
 const AUTH_USER_PREWARM_TTL_MS = 60_000;
 const OTP_CACHE_MAX_TTL_MS = 10 * 60_000;
+const RUNTIME_CONFIG_CACHE_TTL_MS = 15_000;
+const ACCOUNT_DISABLED_CACHE_TTL_MS = 15_000;
 export const FAST_PATH_TTS_BUFFER_CHARS = 2_000;
 export const FAST_PATH_ASR_BUFFER_SEC = 120;
+
+export function buildDefaultRuntimeConfig(env: WorkerEnv): AppRuntimeConfig {
+  const rawBilling = env.BILLING_ENABLED_DEFAULT?.trim().toLowerCase();
+  const billingEnabled =
+    rawBilling === 'true'
+      ? true
+      : rawBilling === 'false'
+        ? false
+        : env.APP_ENV === 'test';
+  const rawTts = Number(env.FREE_TTS_CHARS_LIMIT ?? '50000');
+  const rawAsr = Number(env.FREE_ASR_SECONDS_LIMIT ?? '7200');
+  return {
+    billingEnabled,
+    cloudSpeechEnabled: true,
+    freeApiFirst: true,
+    freeTtsCharsLimit: Number.isFinite(rawTts) && rawTts >= 0 ? Math.floor(rawTts) : 50_000,
+    freeAsrSecondsLimit: Number.isFinite(rawAsr) && rawAsr >= 0 ? Math.floor(rawAsr) : 7_200,
+    noticeBanner: '',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export class RuntimeConfigWarmCache {
+  private entry: { config: AppRuntimeConfig; persistedInDb: boolean; cachedAtMs: number } | null = null;
+
+  get(): { config: AppRuntimeConfig; persistedInDb: boolean } | null {
+    if (!this.entry) return null;
+    if (Date.now() - this.entry.cachedAtMs > RUNTIME_CONFIG_CACHE_TTL_MS) {
+      this.entry = null;
+      return null;
+    }
+    return { config: { ...this.entry.config }, persistedInDb: this.entry.persistedInDb };
+  }
+
+  set(config: AppRuntimeConfig, persistedInDb: boolean): void {
+    this.entry = { config: { ...config }, persistedInDb, cachedAtMs: Date.now() };
+  }
+
+  clear(): void {
+    this.entry = null;
+  }
+}
+
+export class AccountDisabledCache {
+  private entries = new Map<string, { disabled: boolean; cachedAtMs: number }>();
+
+  get(userId: string): boolean | null {
+    const hit = this.entries.get(userId);
+    if (!hit) return null;
+    if (Date.now() - hit.cachedAtMs > ACCOUNT_DISABLED_CACHE_TTL_MS) {
+      this.entries.delete(userId);
+      return null;
+    }
+    return hit.disabled;
+  }
+
+  set(userId: string, disabled: boolean): void {
+    this.entries.set(userId, { disabled, cachedAtMs: Date.now() });
+  }
+
+  invalidate(userId: string): void {
+    this.entries.delete(userId);
+  }
+}
 
 export class EntitlementWarmCache {
   private entries = new Map<string, CachedEntitlementEntry>();
@@ -45,6 +112,14 @@ export class EntitlementWarmCache {
   set(ent: EntitlementRecord | undefined): void {
     if (!ent) return;
     this.entries.set(ent.userId, { entitlement: { ...ent }, cachedAtMs: Date.now() });
+  }
+
+  delete(userId: string): void {
+    this.entries.delete(userId);
+  }
+
+  clear(): void {
+    this.entries.clear();
   }
 }
 

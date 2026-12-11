@@ -23,6 +23,7 @@ export interface SpeechProviders {
     lang: string;
     accent?: 'us' | 'uk' | 'zh';
     tier?: 'standard' | 'hd';
+    freeApiFirst?: boolean;
   }): Promise<TtsSynthesisOutput>;
   transcribeAsr(params: {
     audio: ArrayBuffer;
@@ -231,7 +232,13 @@ async function runFirstSuccessful<T>(
 
 function buildTtsAttempts(
   env: WorkerEnv,
-  params: { text: string; lang: string; accent?: 'us' | 'uk' | 'zh'; tier?: 'standard' | 'hd' },
+  params: {
+    text: string;
+    lang: string;
+    accent?: 'us' | 'uk' | 'zh';
+    tier?: 'standard' | 'hd';
+    freeApiFirst?: boolean;
+  },
   fetchImpl: typeof fetch,
 ): Array<() => Promise<TtsSynthesisOutput | null>> {
   const googleKey = env.GOOGLE_CLOUD_TTS_KEY?.trim();
@@ -240,6 +247,22 @@ function buildTtsAttempts(
   const sfKey = env.SILICONFLOW_API_KEY?.trim();
 
   const attempts: Array<() => Promise<TtsSynthesisOutput | null>> = [];
+  if (params.freeApiFirst) {
+    // Free/low-cost tier first: Azure F0 (500k chars/mo free) -> SiliconFlow -> Google Cloud fallback
+    if (azureKey && azureRegion) {
+      attempts.push(() =>
+        tryAzureNeuralTts(azureKey, azureRegion, params.text, params.lang, params.accent, fetchImpl),
+      );
+    }
+    if (sfKey) {
+      attempts.push(() => trySiliconFlowTts(sfKey, params.text, fetchImpl));
+    }
+    if (googleKey) {
+      attempts.push(() => tryGoogleCloudTts(googleKey, params.text, params.lang, params.accent, fetchImpl));
+    }
+    return attempts;
+  }
+
   if (params.tier === 'hd' && googleKey) {
     attempts.push(() => tryGoogleCloudTts(googleKey, params.text, params.lang, params.accent, fetchImpl));
   }
@@ -248,7 +271,7 @@ function buildTtsAttempts(
       tryAzureNeuralTts(azureKey, azureRegion, params.text, params.lang, params.accent, fetchImpl),
     );
   }
-  if (googleKey) {
+  if (googleKey && params.tier !== 'hd') {
     attempts.push(() => tryGoogleCloudTts(googleKey, params.text, params.lang, params.accent, fetchImpl));
   }
   if (sfKey) {

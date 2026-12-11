@@ -5,6 +5,10 @@ export type SyncEntityType = 'saved_card' | 'mistake_word' | 'session' | 'settin
 export interface WorkerEnv {
   APP_ENV?: string;
   JWT_SECRET: string;
+  ADMIN_API_KEY?: string;
+  BILLING_ENABLED_DEFAULT?: string;
+  FREE_TTS_CHARS_LIMIT?: string;
+  FREE_ASR_SECONDS_LIMIT?: string;
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   RESEND_API_KEY?: string;
@@ -23,12 +27,75 @@ export interface WorkerEnv {
   TTS_CACHE?: R2Bucket;
 }
 
+export interface AppRuntimeConfig {
+  billingEnabled: boolean;
+  cloudSpeechEnabled: boolean;
+  freeApiFirst: boolean;
+  freeTtsCharsLimit: number;
+  freeAsrSecondsLimit: number;
+  noticeBanner: string;
+  updatedAt: string;
+}
+
+export interface RuntimeConfigStoreResult {
+  config: AppRuntimeConfig;
+  persistedInDb: boolean;
+}
+
+export interface AdminUserSummary {
+  profile: UserProfileRecord;
+  entitlement: EntitlementRecord;
+  todayTtsChars: number;
+  todayTtsCacheHits: number;
+  todayAsrSeconds: number;
+}
+
+export interface AdminUserUpdatePatch {
+  isDisabled?: boolean;
+  adminNote?: string;
+  plan?: CloudPlan;
+  grantDays?: number;
+  proExpiresAt?: string | null;
+  trialEndsAt?: string | null;
+  ttsCharsLimit?: number;
+  asrSecondsLimit?: number;
+  resetUsage?: boolean;
+}
+
+export interface RedeemCodeRecord {
+  code: string;
+  plan: 'pro_monthly' | 'pro_annual';
+  durationDays: number;
+  maxUses: number;
+  usedCount: number;
+  expiresAt: string | null;
+  note: string;
+  createdAt: string;
+}
+
+export interface AdminOverviewStats {
+  totalUsers: number;
+  disabledUsers: number;
+  planCounts: Record<CloudPlan, number>;
+  todayActiveUsers: number;
+  todayTtsChars: number;
+  todayTtsCacheHits: number;
+  todayAsrSeconds: number;
+}
+
+export interface FreeModeQuotaPolicy {
+  ttsCharsLimit: number;
+  asrSecondsLimit: number;
+}
+
 export interface UserProfileRecord {
   userId: string;
   email: string;
   installFingerprint: string | null;
   onboardingCompleted: boolean;
   preferredSource: string;
+  isDisabled?: boolean;
+  adminNote?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -130,6 +197,7 @@ export interface DataStore {
     userId: string,
     ttsChars: number,
     asrSeconds: number,
+    freeModePolicy?: FreeModeQuotaPolicy | null,
   ): Promise<QuotaCheckResult>;
 
   recordDailyUsage(params: DailyUsageRecordParams): Promise<void>;
@@ -148,4 +216,35 @@ export interface DataStore {
     Array<{ userId: string; email: string | null; ledger: Record<string, unknown> }>
   >;
   grantProDurationDays(userId: string, days: number): Promise<EntitlementRecord | null>;
+
+  getRuntimeConfig(defaults: AppRuntimeConfig): Promise<RuntimeConfigStoreResult>;
+  updateRuntimeConfig(
+    patch: Partial<Omit<AppRuntimeConfig, 'updatedAt'>>,
+    defaults: AppRuntimeConfig,
+  ): Promise<RuntimeConfigStoreResult>;
+
+  listAdminUsers(options?: {
+    query?: string;
+    plan?: CloudPlan | 'all';
+    status?: 'all' | 'active' | 'disabled';
+    limit?: number;
+  }): Promise<AdminUserSummary[]>;
+
+  adminUpdateUser(
+    userId: string,
+    patch: AdminUserUpdatePatch,
+  ): Promise<{ profile: UserProfileRecord; entitlement: EntitlementRecord } | null>;
+
+  getAdminOverviewStats(): Promise<AdminOverviewStats>;
+
+  listRedeemCodes(): Promise<RedeemCodeRecord[]>;
+  createRedeemCode(input: {
+    code: string;
+    plan: 'pro_monthly' | 'pro_annual';
+    durationDays: number;
+    maxUses: number;
+    expiresAt?: string | null;
+    note?: string;
+  }): Promise<RedeemCodeRecord>;
+  deleteRedeemCode(code: string): Promise<boolean>;
 }

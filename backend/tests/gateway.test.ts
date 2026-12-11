@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createBackendApp, MemoryTtsCacheStore, runTrialReminderJob } from '../src/index';
 import { InMemoryDataStore, SupabaseDataStore } from '../src/store';
-import type { EmailSender, SpeechProviders } from '../src/providers';
+import { createProductionSpeechProviders, type EmailSender, type SpeechProviders } from '../src/providers';
 import type { WorkerEnv } from '../src/types';
 
 function makeTestHarness() {
@@ -730,5 +730,215 @@ describe('Shadolo Cloud Gateway', () => {
     const refreshedRes = await req(`/v1/rewards/leaderboard?date=${today}&board=streak`, { method: 'GET' });
     const refreshedBody = (await refreshedRes.json()) as { leaderboard: { checkedInTodayCount: number } };
     expect(refreshedBody.leaderboard.checkedInTodayCount).toBe(3);
+  });
+
+  it('supports remote billing toggle, free-mode cloud TTS/ASR limits, circuit breaker, and free-API-first TTS order', async () => {
+    const { store, sentReminders, synthesizeSpy, env, req } = makeTestHarness();
+    const bearerJson = (token: string) => ({
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    });
+    env.ADMIN_API_KEY = 'top-secret-admin-key-2026';
+
+    // Admin endpoint rejects missing/wrong key
+    const unauthAdmin = await req('/admin/api/overview', { method: 'GET' });
+    expect(unauthAdmin.status).toBe(401);
+    const adminHeaders = { 'Content-Type': 'application/json', 'X-Admin-Key': env.ADMIN_API_KEY };
+
+    // GET /admin serves control panel HTML
+    const uiRes = await req('/admin', { method: 'GET' });
+    expect(uiRes.status).toBe(200);
+    expect(await uiRes.text()).toContain('Shadolo 远程控制台');
+
+    // Create a user on 'free' plan (simulating duplicate fingerprint or expired trial)
+    const user = await loginAs(req, 'freebie@example.com', 'fp-free-1');
+    store.setEntitlementForTest(user.profile.userId, {
+      plan: 'free',
+      ttsCharsLimit: 0,
+      asrSecondsLimit: 0,
+      trialEndsAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+    });
+
+    // While billingEnabled=true (test default), free user is blocked with 402
+    const blockedTts = await req('/v1/tts/synthesize', {
+      method: 'POST',
+      headers: bearerJson(user.accessToken),
+      body: JSON.stringify({ text: 'Hello free world', lang: 'en-US', tier: 'hd' }),
+    });
+    expect(blockedTts.status).toBe(402);
+
+    // Switch to Free Open Beta via Admin API with tight anti-abuse cap (30 chars TTS, 10s ASR)
+    const cfgPatchRes = await req('/admin/api/config', {
+      method: 'PATCH',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        billingEnabled: false,
+        cloudSpeechEnabled: true,
+        freeApiFirst: true,
+        freeTtsCharsLimit: 30,
+        freeAsrSecondsLimit: 10,
+        noticeBanner: '公测免费开放中',
+      }),
+    });
+    expect(cfgPatchRes.status).toBe(200);
+
+    // Public /v1/config reflects updated toggle
+    const pubCfgRes = await req('/v1/config', { method: 'GET' });
+    expect(pubCfgRes.status).toBe(200);
+    const pubCfg = (await pubCfgRes.json()) as { config: { billingEnabled: boolean; noticeBanner: string } };
+    expect(pubCfg.config.billingEnabled).toBe(false);
+    expect(pubCfg.config.noticeBanner).toBe('公测免费开放中');
+
+    // Free user can now synthesize TTS and HD request is downgraded to standard with freeApiFirst=true
+    const okTts = await req('/v1/tts/synthesize', {
+      method: 'POST',
+      headers: bearerJson(user.accessToken),
+      body: JSON.stringify({ text: '12345678901234567890', lang: 'en-US', tier: 'hd' }),
+    });
+    expect(okTts.status).toBe(200);
+    expect(synthesizeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tier: 'standard', freeApiFirst: true }),
+    );
+
+    // Anti-abuse free limit (30 chars) blocks the next 20-char request with 429
+    const overFreeTts = await req('/v1/tts/synthesize', {
+      method: 'POST',
+      headers: bearerJson(user.accessToken),
+      body: JSON.stringify({ text: 'ABCDEFGHIJKLMNOPQRST', lang: 'en-US' }),
+    });
+    expect(overFreeTts.status).toBe(429);
+    expect((await readJson(overFreeTts)).error).toBe('QUOTA_EXCEEDED_TTS');
+
+    // Trial reminder cron skips sending billing reminder emails while billingEnabled=false
+    store.setEntitlementForTest(user.profile.userId, {
+      plan: 'trial',
+      trialEndsAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+      trialReminderSent: false,
+    });
+    const reminderCount = await runTrialReminderJob(env, { store });
+    expect(reminderCount).toBe(0);
+    expect(sentReminders).toHaveLength(0);
+
+    // Emergency circuit breaker: turning cloudSpeechEnabled=false returns 503 immediately
+    await req('/admin/api/config', {
+      method: 'PATCH',
+      headers: adminHeaders,
+      body: JSON.stringify({ cloudSpeechEnabled: false }),
+    });
+    const breakerRes = await req('/v1/tts/synthesize', {
+      method: 'POST',
+      headers: bearerJson(user.accessToken),
+      body: JSON.stringify({ text: 'short', lang: 'en-US' }),
+    });
+    expect(breakerRes.status).toBe(503);
+    expect((await readJson(breakerRes)).error).toBe('CLOUD_SPEECH_DISABLED');
+
+    // Verify real provider ordering prefers Azure (free tier) -> SiliconFlow -> Google when freeApiFirst=true
+    const calledUrls: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('siliconflow.cn')) {
+        return new Response(new Uint8Array([1, 2, 3]).buffer, { status: 200 });
+      }
+      return new Response('down', { status: 503 });
+    }) as unknown as typeof fetch;
+    const prodProviders = createProductionSpeechProviders(
+      {
+        JWT_SECRET: 'x',
+        GOOGLE_CLOUD_TTS_KEY: 'g-key',
+        AZURE_SPEECH_KEY: 'a-key',
+        AZURE_SPEECH_REGION: 'eastasia',
+        SILICONFLOW_API_KEY: 'sf-key',
+      },
+      mockFetch,
+    );
+    const out = await prodProviders.synthesizeTts({
+      text: 'hello',
+      lang: 'en-US',
+      tier: 'hd',
+      freeApiFirst: true,
+    });
+    expect(out.provider).toBe('siliconflow');
+    expect(calledUrls[0]).toContain('tts.speech.microsoft.com');
+    expect(calledUrls[1]).toContain('api.siliconflow.cn');
+  });
+
+  it('allows admin to disable/re-enable accounts immediately, grant Pro days, reset usage, and manage redeem codes', async () => {
+    const { env, req } = makeTestHarness();
+    env.ADMIN_API_KEY = 'admin-secret-xyz';
+    const adminHeaders = { 'Content-Type': 'application/json', 'X-Admin-Key': env.ADMIN_API_KEY };
+
+    const user = await loginAs(req, 'target.user@example.com', 'fp-target');
+
+    // List users via Admin API
+    const listRes = await req('/admin/api/users?q=target.user', { method: 'GET', headers: adminHeaders });
+    expect(listRes.status).toBe(200);
+    const listData = (await listRes.json()) as { users: Array<{ profile: { userId: string } }> };
+    expect(listData.users).toHaveLength(1);
+
+    // Disable user -> existing access token & refresh token immediately blocked with 403 ACCOUNT_DISABLED
+    const banRes = await req(`/admin/api/users/${user.profile.userId}`, {
+      method: 'PATCH',
+      headers: adminHeaders,
+      body: JSON.stringify({ isDisabled: true, adminNote: 'Abuse test' }),
+    });
+    expect(banRes.status).toBe(200);
+
+    const meWhileBanned = await req('/v1/me', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${user.accessToken}` },
+    });
+    expect(meWhileBanned.status).toBe(403);
+    expect((await readJson(meWhileBanned)).error).toBe('ACCOUNT_DISABLED');
+
+    const refreshWhileBanned = await req('/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: user.refreshToken }),
+    });
+    expect(refreshWhileBanned.status).toBe(403);
+
+    // Unban + grant 30 Pro days + reset usage
+    const unbanRes = await req(`/admin/api/users/${user.profile.userId}`, {
+      method: 'PATCH',
+      headers: adminHeaders,
+      body: JSON.stringify({ isDisabled: false, grantDays: 30, resetUsage: true }),
+    });
+    expect(unbanRes.status).toBe(200);
+    const unbanBody = await readJson(unbanRes);
+    expect(unbanBody.entitlement?.plan).toBe('pro_monthly');
+
+    const meRestored = await req('/v1/me', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${user.accessToken}` },
+    });
+    expect(meRestored.status).toBe(200);
+
+    // Admin creates & deletes redeem codes
+    const createCodeRes = await req('/admin/api/redeem-codes', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ code: 'LAUNCH-2026', plan: 'pro_annual', durationDays: 365, maxUses: 5, note: 'Launch promo' }),
+    });
+    expect(createCodeRes.status).toBe(201);
+
+    const codesRes = await req('/admin/api/redeem-codes', { method: 'GET', headers: adminHeaders });
+    const codesData = (await codesRes.json()) as { codes: Array<{ code: string }> };
+    expect(codesData.codes.some((c) => c.code === 'LAUNCH-2026')).toBe(true);
+
+    const redeemRes = await req('/v1/billing/redeem', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${user.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'LAUNCH-2026' }),
+    });
+    expect(redeemRes.status).toBe(200);
+    expect((await readJson(redeemRes)).entitlement?.plan).toBe('pro_annual');
+
+    const delCodeRes = await req('/admin/api/redeem-codes/LAUNCH-2026', {
+      method: 'DELETE',
+      headers: adminHeaders,
+    });
+    expect(delCodeRes.status).toBe(200);
   });
 });

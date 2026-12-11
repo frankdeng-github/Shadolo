@@ -8,7 +8,12 @@ import {
   SpeakerHigh,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
-import type { CloudAuthState, ScoreResult, UserSettings } from '../../../../core/types';
+import type {
+  CloudAuthState,
+  CloudRuntimeConfig,
+  ScoreResult,
+  UserSettings,
+} from '../../../../core/types';
 import { CloudApiError, type ShadoloCloudClient } from '../../../../cloud/client';
 import { loadAuthState, saveAuthState } from '../../../../cloud/auth';
 import { ShadoloMascot } from '../../../shared/ShadoloMascot';
@@ -17,6 +22,7 @@ interface OnboardingAuthStepProps {
   settings: UserSettings;
   sampleScore: ScoreResult | null;
   cloudClient: ShadoloCloudClient;
+  runtimeConfig?: CloudRuntimeConfig;
   onUpdateSettings: (next: UserSettings) => void;
   onBack: () => void;
   onSignedIn: (auth: CloudAuthState) => void;
@@ -45,77 +51,111 @@ function applyOtpDigitsChange(
   };
 }
 
-function formatSignInWelcomeToast(isTrial: boolean, isEn: boolean): string {
+function formatSignInWelcomeToast(
+  isTrial: boolean,
+  billingEnabled: boolean,
+  isEn: boolean,
+): string {
+  if (!billingEnabled) {
+    return isEn ? 'Signed in! Free cloud voice & sync ready.' : '登录成功！免费云端发音与同步已开启';
+  }
   if (isTrial) {
     return isEn ? 'Welcome! Your 7-day Pro trial is active.' : '登录成功！7 天免费 Pro 试用已开启';
   }
   return isEn ? 'Signed in to Shadolo.' : '已登录 Shadolo 账号';
 }
 
-function formatStepBadgeCopy(sampleScore: ScoreResult | null, isEn: boolean): string {
+function formatStepBadgeCopy(
+  sampleScore: ScoreResult | null,
+  billingEnabled: boolean,
+  isEn: boolean,
+): string {
   if (sampleScore) {
     return isEn ? `First take · ${sampleScore.score}%` : `首句试读完成 · ${sampleScore.score}%`;
+  }
+  if (!billingEnabled) {
+    return isEn ? 'Free Cloud Beta Open' : '公测免费开放中';
   }
   return isEn ? '7-Day Pro Trial Ready' : '7 天免费 Pro 试用就绪';
 }
 
-const TrialAllowanceCard: React.FC<{ isEn: boolean; sampleScore: ScoreResult | null }> = ({
+const TrialAllowanceCard: React.FC<{
+  isEn: boolean;
+  sampleScore: ScoreResult | null;
+  runtimeConfig?: CloudRuntimeConfig;
+}> = ({
   isEn,
   sampleScore,
-}) => (
-  <section className="q-card space-y-3 p-4">
-    <div className="flex items-center justify-between gap-2">
-      <div className="min-w-0 flex-1 space-y-1.5">
-        <span
-          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-bold"
-          style={{ backgroundColor: 'var(--semantic-correct-soft)', color: 'var(--semantic-correct)' }}
-        >
-          <CheckCircle className="h-4 w-4" weight="duotone" />
-          <span className="font-mono-tabular">{formatStepBadgeCopy(sampleScore, isEn)}</span>
-        </span>
+  runtimeConfig,
+}) => {
+  const billingEnabled = runtimeConfig?.billingEnabled ?? false;
+  const ttsLimit = billingEnabled ? 20_000 : (runtimeConfig?.freeTtsCharsLimit ?? 50_000);
+  const asrMin = Math.round((billingEnabled ? 3_600 : (runtimeConfig?.freeAsrSecondsLimit ?? 7_200)) / 60);
+  return (
+    <section className="q-card space-y-3 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-bold"
+            style={{ backgroundColor: 'var(--semantic-correct-soft)', color: 'var(--semantic-correct)' }}
+          >
+            <CheckCircle className="h-4 w-4" weight="duotone" />
+            <span className="font-mono-tabular">{formatStepBadgeCopy(sampleScore, billingEnabled, isEn)}</span>
+          </span>
 
-        <h2 className="text-[17px] font-extrabold leading-snug tracking-tight">
-          {isEn ? 'Sign in to save your Vault & start 7-day trial' : '登录保存错词本，领取 7 天 Pro 试用'}
-        </h2>
+          <h2 className="text-[17px] font-extrabold leading-snug tracking-tight">
+            {billingEnabled
+              ? isEn
+                ? 'Sign in to save your Vault & start 7-day trial'
+                : '登录保存错词本，领取 7 天 Pro 试用'
+              : isEn
+                ? 'Sign in for free Cloud TTS, ASR & Vault sync'
+                : '登录免费使用云端发音、跟读评分与跨设备同步'}
+          </h2>
+        </div>
+        <ShadoloMascot mood="listen" size="md" animate="float" className="shrink-0" />
       </div>
-      <ShadoloMascot mood="listen" size="md" animate="float" className="shrink-0" />
-    </div>
 
-    <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-      {isEn
-        ? 'Sync cards and progress across devices. No credit card required.'
-        : '跨设备同步收藏卡与学习进度，无需绑定信用卡'}
-    </p>
+      <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+        {billingEnabled
+          ? isEn
+            ? 'Sync cards and progress across devices. No credit card required.'
+            : '跨设备同步收藏卡与学习进度，无需绑定信用卡'
+          : isEn
+            ? 'Free beta access with generous monthly cloud allowance. Zero payment required.'
+            : '当前为免费开放期，零付费即可体验云端高清语音与错词本同步'}
+      </p>
 
-    <div
-      className="grid grid-cols-2 divide-x rounded-2xl p-3"
-      style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
-    >
-      <div className="flex items-center gap-2 pr-2">
-        <SpeakerHigh className="h-5 w-5 shrink-0" weight="duotone" style={{ color: 'var(--accent-primary-ink)' }} />
-        <div className="min-w-0">
-          <div className="font-mono-tabular text-[12px] font-bold">
-            {isEn ? '20,000 chars' : '20,000 字符'}
+      <div
+        className="grid grid-cols-2 divide-x rounded-2xl p-3"
+        style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center gap-2 pr-2">
+          <SpeakerHigh className="h-5 w-5 shrink-0" weight="duotone" style={{ color: 'var(--accent-primary-ink)' }} />
+          <div className="min-w-0">
+            <div className="font-mono-tabular text-[12px] font-bold">
+              {isEn ? `${ttsLimit.toLocaleString()} chars` : `${ttsLimit.toLocaleString()} 字符`}
+            </div>
+            <div className="truncate text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+              {isEn ? 'Cloud TTS' : '云端语音 TTS'}
+            </div>
           </div>
-          <div className="truncate text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
-            {isEn ? 'HD Cloud TTS' : '高清语音 TTS'}
+        </div>
+        <div className="flex items-center gap-2 pl-2.5">
+          <Microphone className="h-5 w-5 shrink-0" weight="duotone" style={{ color: 'var(--accent-record-ink)' }} />
+          <div className="min-w-0">
+            <div className="font-mono-tabular text-[12px] font-bold">
+              {isEn ? `${asrMin} minutes` : `${asrMin} 分钟`}
+            </div>
+            <div className="truncate text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+              {isEn ? 'Cloud ASR Scoring' : '云端跟读评分 ASR'}
+            </div>
           </div>
         </div>
       </div>
-      <div className="flex items-center gap-2 pl-2.5">
-        <Microphone className="h-5 w-5 shrink-0" weight="duotone" style={{ color: 'var(--accent-record-ink)' }} />
-        <div className="min-w-0">
-          <div className="font-mono-tabular text-[12px] font-bold">
-            {isEn ? '60 minutes' : '60 分钟'}
-          </div>
-          <div className="truncate text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
-            {isEn ? 'Cloud ASR Scoring' : '云端跟读评分 ASR'}
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-);
+    </section>
+  );
+};
 
 const SendOtpButtonLabel: React.FC<{
   sendingOtp: boolean;
@@ -293,12 +333,13 @@ const EmailOtpFormCard: React.FC<{
 function useEmailOtpAuth(params: {
   settings: UserSettings;
   isEn: boolean;
+  billingEnabled: boolean;
   cloudClient: ShadoloCloudClient;
   onUpdateSettings: (next: UserSettings) => void;
   onSignedIn: (auth: CloudAuthState) => void;
   onContinueOffline: () => void;
 }) {
-  const { settings, isEn, cloudClient, onUpdateSettings, onSignedIn, onContinueOffline } = params;
+  const { settings, isEn, billingEnabled, cloudClient, onUpdateSettings, onSignedIn, onContinueOffline } = params;
   const [email, setEmail] = useState('');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [otpSent, setOtpSent] = useState(false);
@@ -355,7 +396,7 @@ function useEmailOtpAuth(params: {
       const auth = await cloudClient.verifyEmailOtp(trimmedEmail, targetCode);
       onUpdateSettings({ ...settings, ttsProvider: 'shadolo-cloud', asrProvider: 'shadolo-cloud' });
       void cloudClient.updateProfile({ onboardingCompleted: true, preferredSource: settings.preferredSource }).catch(() => {});
-      toast.success(formatSignInWelcomeToast(auth.entitlement?.plan === 'trial', isEn));
+      toast.success(formatSignInWelcomeToast(auth.entitlement?.plan === 'trial', billingEnabled, isEn));
       onSignedIn(auth);
     } catch (err) {
       toast.error(err instanceof CloudApiError || err instanceof Error ? err.message : '验证失败，请核对验证码');
@@ -400,13 +441,23 @@ export const OnboardingAuthStep: React.FC<OnboardingAuthStepProps> = ({
   settings,
   sampleScore,
   cloudClient,
+  runtimeConfig,
   onUpdateSettings,
   onBack,
   onSignedIn,
   onContinueOffline,
 }) => {
   const isEn = settings.uiLocale === 'en';
-  const auth = useEmailOtpAuth({ settings, isEn, cloudClient, onUpdateSettings, onSignedIn, onContinueOffline });
+  const billingEnabled = runtimeConfig?.billingEnabled ?? false;
+  const auth = useEmailOtpAuth({
+    settings,
+    isEn,
+    billingEnabled,
+    cloudClient,
+    onUpdateSettings,
+    onSignedIn,
+    onContinueOffline,
+  });
 
   return (
     <div className="flex h-[100dvh] flex-col" style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}>
@@ -433,7 +484,7 @@ export const OnboardingAuthStep: React.FC<OnboardingAuthStepProps> = ({
       </header>
 
       <div className="studio-scroll flex-1 space-y-3.5 overflow-y-auto px-4 pb-4 pt-1">
-        <TrialAllowanceCard isEn={isEn} sampleScore={sampleScore} />
+        <TrialAllowanceCard isEn={isEn} sampleScore={sampleScore} runtimeConfig={runtimeConfig} />
         <EmailOtpFormCard
           isEn={isEn}
           email={auth.email}
@@ -461,7 +512,13 @@ export const OnboardingAuthStep: React.FC<OnboardingAuthStepProps> = ({
           {isEn ? 'Skip for now — continue with Free Offline Mode' : '暂不登录，继续使用免费离线版（浏览器语音）'}
         </button>
         <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-          {isEn ? 'Automatically returns to Free after 7 days. Zero surprise charges.' : '7 天到期自动回到免费版，不会产生任何隐藏扣费'}
+          {billingEnabled
+            ? isEn
+              ? 'Automatically returns to Free after 7 days. Zero surprise charges.'
+              : '7 天到期自动回到免费版，不会产生任何隐藏扣费'
+            : isEn
+              ? 'Free to use during open beta · Local browser voice works offline anytime.'
+              : '免费开放期间不收取任何费用 · 本地浏览器语音随时离线可用'}
         </p>
       </footer>
     </div>

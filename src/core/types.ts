@@ -51,6 +51,26 @@ export interface CloudAuthState {
   onboardingDismissed: boolean;
 }
 
+export interface CloudRuntimeConfig {
+  billingEnabled: boolean;
+  cloudSpeechEnabled: boolean;
+  freeApiFirst: boolean;
+  freeTtsCharsLimit: number;
+  freeAsrSecondsLimit: number;
+  noticeBanner: string;
+  updatedAt: string;
+}
+
+export const DEFAULT_CLOUD_RUNTIME_CONFIG: CloudRuntimeConfig = {
+  billingEnabled: false,
+  cloudSpeechEnabled: true,
+  freeApiFirst: true,
+  freeTtsCharsLimit: 50_000,
+  freeAsrSecondsLimit: 7_200,
+  noticeBanner: '',
+  updatedAt: '',
+};
+
 export interface CloudSyncRecord {
   entityType: SyncEntityType;
   entityId: string;

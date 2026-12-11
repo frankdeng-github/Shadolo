@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { CloudAuthState, ScoreResult, UserSettings } from '../../../core/types';
+import type { CloudAuthState, CloudRuntimeConfig, ScoreResult, UserSettings } from '../../../core/types';
 import { defaultCloudClient, type ShadoloCloudClient } from '../../../cloud/client';
 import { OnboardingSampleStep } from './onboarding/OnboardingSampleStep';
 import { OnboardingAuthStep } from './onboarding/OnboardingAuthStep';
@@ -9,6 +9,7 @@ export interface OnboardingFlowProps {
   micPermission: 'checking' | 'granted' | 'prompt' | 'denied';
   initialStep?: 1 | 2;
   cloudClient?: ShadoloCloudClient;
+  runtimeConfig?: CloudRuntimeConfig;
   onUpdateSettings: (next: UserSettings) => void;
   onOpenMicSetup: () => void;
   onSignedIn: (auth: CloudAuthState) => void;
@@ -20,6 +21,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   micPermission,
   initialStep = 1,
   cloudClient = defaultCloudClient,
+  runtimeConfig,
   onUpdateSettings,
   onOpenMicSetup,
   onSignedIn,
@@ -47,6 +49,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       settings={settings}
       sampleScore={sampleScore}
       cloudClient={cloudClient}
+      runtimeConfig={runtimeConfig}
       onUpdateSettings={onUpdateSettings}
       onBack={() => setStep(1)}
       onSignedIn={onSignedIn}

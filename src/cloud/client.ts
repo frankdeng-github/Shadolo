@@ -1,5 +1,6 @@
 import type {
   CloudAuthState,
+  CloudRuntimeConfig,
   CloudSyncRecord,
   CloudUserProfile,
   CloudVoiceAccent,
@@ -13,7 +14,13 @@ import type {
   RewardItemId,
   RewardsLeaderboardSnapshot,
 } from '../core/checkin-rewards';
-import { clearAuthSession, loadAuthState, updateAuthState } from './auth';
+import {
+  clearAuthSession,
+  loadAuthState,
+  loadRuntimeConfigSync,
+  saveRuntimeConfig,
+  updateAuthState,
+} from './auth';
 
 export type CloudQuotaErrorCode =
   | 'QUOTA_EXCEEDED_TTS'
@@ -21,6 +28,8 @@ export type CloudQuotaErrorCode =
   | 'TRIAL_EXPIRED'
   | 'PRO_EXPIRED'
   | 'FREE_PLAN'
+  | 'CLOUD_SPEECH_DISABLED'
+  | 'ACCOUNT_DISABLED'
   | 'AUTH_REQUIRED';
 
 export class CloudApiError extends Error {
@@ -40,7 +49,9 @@ export class CloudApiError extends Error {
       this.code === 'QUOTA_EXCEEDED_ASR' ||
       this.code === 'TRIAL_EXPIRED' ||
       this.code === 'PRO_EXPIRED' ||
-      this.code === 'FREE_PLAN'
+      this.code === 'FREE_PLAN' ||
+      this.code === 'CLOUD_SPEECH_DISABLED' ||
+      this.code === 'ACCOUNT_DISABLED'
     );
   }
 }
@@ -140,6 +151,9 @@ export class ShadoloCloudClient {
     if (ent) {
       await this.patchLocalEntitlement(ent);
     }
+    if (code === 'ACCOUNT_DISABLED') {
+      await clearAuthSession();
+    }
     const err = new CloudApiError(code, message, status, ent);
     if (err.isPaywallTrigger) {
       notifyQuotaBlocked(code as CloudQuotaErrorCode, ent);
@@ -152,7 +166,11 @@ export class ShadoloCloudClient {
     refreshToken: string;
     profile: CloudUserProfile;
     entitlement: EntitlementSnapshot;
+    runtimeConfig?: Partial<CloudRuntimeConfig>;
   }): Promise<CloudAuthState> {
+    if (data.runtimeConfig) {
+      saveRuntimeConfig(data.runtimeConfig);
+    }
     return updateAuthState((latest) => ({
       ...latest,
       accessToken: data.accessToken,
@@ -165,6 +183,22 @@ export class ShadoloCloudClient {
 
   private async patchLocalEntitlement(entitlement: EntitlementSnapshot): Promise<void> {
     await updateAuthState((current) => ({ ...current, entitlement }));
+  }
+
+  async fetchRuntimeConfig(): Promise<CloudRuntimeConfig> {
+    try {
+      const resp = await this.fetchImpl(`${this.baseUrl}/v1/config`, { method: 'GET' });
+      if (!resp.ok) return loadRuntimeConfigSync();
+      const data = (await resp.json().catch(() => ({}))) as {
+        config?: Partial<CloudRuntimeConfig>;
+      };
+      if (data.config) {
+        return saveRuntimeConfig(data.config);
+      }
+      return loadRuntimeConfigSync();
+    } catch {
+      return loadRuntimeConfigSync();
+    }
   }
 
   async sendEmailOtp(email: string): Promise<{ ok: boolean; expiresInSec: number }> {
@@ -182,6 +216,7 @@ export class ShadoloCloudClient {
       refreshToken: string;
       profile: CloudUserProfile;
       entitlement: EntitlementSnapshot;
+      runtimeConfig?: Partial<CloudRuntimeConfig>;
     }>('/v1/auth/email/verify-otp', {
       method: 'POST',
       body: JSON.stringify({
@@ -202,7 +237,7 @@ export class ShadoloCloudClient {
         body: JSON.stringify({ refreshToken }),
       });
       if (!resp.ok) {
-        if (resp.status === 401) {
+        if (resp.status === 401 || resp.status === 403) {
           await clearAuthSession();
         }
         return null;
@@ -212,6 +247,7 @@ export class ShadoloCloudClient {
         refreshToken: string;
         profile: CloudUserProfile;
         entitlement: EntitlementSnapshot;
+        runtimeConfig?: Partial<CloudRuntimeConfig>;
       };
       return this.persistAuthenticatedSession(data);
     } catch {
@@ -224,7 +260,11 @@ export class ShadoloCloudClient {
       ok: boolean;
       profile: CloudUserProfile;
       entitlement: EntitlementSnapshot;
+      runtimeConfig?: Partial<CloudRuntimeConfig>;
     }>('/v1/me', { method: 'GET' }, { requireAuth: true });
+    if (data.runtimeConfig) {
+      saveRuntimeConfig(data.runtimeConfig);
+    }
     await updateAuthState((latest) => ({
       ...latest,
       profile: data.profile,

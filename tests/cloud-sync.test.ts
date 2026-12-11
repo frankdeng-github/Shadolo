@@ -15,7 +15,9 @@ import { extractSafeSettingsPref, syncWithCloud } from '../src/cloud/sync';
 import {
   createShadoloDb,
   deleteMistakeWord,
+  deleteSessionProgress,
   getSessionProgressByUrl,
+  listSessionProgress,
   upsertMistakeWord,
   upsertSavedCard,
   upsertSessionProgress,
@@ -548,5 +550,117 @@ describe('Cloud Auth, Paywall Math, Quota Fallback & LWW Sync', () => {
     const matched = await getSessionProgressByUrl('https://www.youtube.com/watch?v=abc123&t=200s&pp=ygU', testDb);
     expect(matched?.sessionId).toBe('s_yt_new');
     expect(matched?.currentIndex).toBe(20);
+  });
+
+  it('persists session deletion tombstones across cloud sync and prevents deleted recent sessions from resurrecting', async () => {
+    const testDb = makeTestDb();
+    const auth = await loadAuthState();
+    await saveAuthState({
+      ...auth,
+      accessToken: 'sync-tok',
+      lastSyncAtMs: 0,
+      profile: { userId: 'u_sess', email: 's@example.com', onboardingCompleted: true, preferredSource: 'netflix' },
+    });
+
+    const oldSess = {
+      sessionId: 'sess_nf_1',
+      sourceKind: 'netflix' as const,
+      sourceUrl: 'https://www.netflix.com/watch/80100172?trackId=1',
+      sourceTitle: '利他主義者 · 第 2 集',
+      lang: 'zh-TW',
+      currentIndex: 5,
+      totalUnits: 595,
+      scoresByIndex: {},
+      updatedAt: 5000,
+    };
+    const dupSess = {
+      ...oldSess,
+      sessionId: 'sess_nf_2',
+      sourceUrl: 'https://www.netflix.com/watch/80100172?trackId=999',
+      updatedAt: 6000,
+    };
+    await upsertSessionProgress(oldSess, testDb);
+    await upsertSessionProgress(dupSess, testDb);
+
+    // Deleting the visible session removes all duplicate sessionIds for the same canonical URL and records tombstones
+    await deleteSessionProgress('sess_nf_2', testDb, { deletedAtMs: 10_000 });
+    expect(await listSessionProgress(testDb)).toHaveLength(0);
+
+    // Cloud still returns stale non-deleted copies during pull -> local tombstones must prevent resurrection
+    // AND push those session tombstones back to the cloud
+    const pushedBatches: Array<Array<{ entityType: string; entityId: string; deletedAtMs: number | null }>> = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/v1/sync/pull')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            serverTimeMs: 11_000,
+            records: [
+              { entityType: 'session', entityId: 'sess_nf_1', payload: oldSess, updatedAtMs: 5000, deletedAtMs: null },
+              { entityType: 'session', entityId: 'sess_nf_2', payload: dupSess, updatedAtMs: 6000, deletedAtMs: null },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      if (url.endsWith('/v1/sync/push')) {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          records: Array<{ entityType: string; entityId: string; deletedAtMs: number | null }>;
+        };
+        pushedBatches.push(body.records);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, serverTimeMs: 12_000, accepted: body.records.length, skipped: 0 }),
+        } as unknown as Response;
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+    });
+
+    const client = new ShadoloCloudClient({ baseUrl: 'https://api.shadolo.com', fetchImpl: fetchMock });
+    await syncWithCloud({ database: testDb, client, includeSettingsPref: false });
+
+    expect(await listSessionProgress(testDb)).toHaveLength(0);
+    const flatPushed = pushedBatches.flat();
+    expect(flatPushed).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ entityType: 'session', entityId: 'sess_nf_1', deletedAtMs: 10_000 }),
+        expect.objectContaining({ entityType: 'session', entityId: 'sess_nf_2', deletedAtMs: 10_000 }),
+      ]),
+    );
+
+    // Second device applying remote session tombstone removes its local copy
+    const device2Db = makeTestDb();
+    await upsertSessionProgress(dupSess, device2Db);
+    await saveAuthState({
+      ...(await loadAuthState()),
+      lastSyncAtMs: 0,
+    });
+    const device2Fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/v1/sync/pull')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            serverTimeMs: 13_000,
+            records: [
+              { entityType: 'session', entityId: 'sess_nf_2', payload: {}, updatedAtMs: 10_000, deletedAtMs: 10_000 },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, serverTimeMs: 13_000, accepted: 0, skipped: 0 }),
+      } as unknown as Response;
+    });
+    const client2 = new ShadoloCloudClient({ baseUrl: 'https://api.shadolo.com', fetchImpl: device2Fetch });
+    await syncWithCloud({ database: device2Db, client: client2, includeSettingsPref: false });
+    expect(await listSessionProgress(device2Db)).toHaveLength(0);
   });
 });
